@@ -1,0 +1,12 @@
+Timing check warning: negative hold limit -60 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:64, scope=tb.full
+Timing check warning: negative hold limit -60 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:64, scope=tb.partial_setup
+Timing check warning: negative hold limit -80 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:64, scope=tb.partial_hold
+Timing check warning: negative hold limit -50 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:64, scope=tb.equal_limits
+SHC_OBJECT tb.full setuphold C/posedge D/posedge limit=50 ticks=50 limit=-60 ticks=0 events=0
+SHC_OBJECT tb.partial_setup setuphold C/posedge D/posedge limit=50 ticks=50 limit=-60 ticks=0 events=0
+SHC_OBJECT tb.partial_hold setuphold C/posedge D/posedge limit=70 ticks=70 limit=-80 ticks=0 events=0
+SHC_OBJECT tb.valid setuphold C/posedge D/posedge limit=130 ticks=130 limit=-60 ticks=0 events=0
+SHC_OBJECT tb.equal_limits setuphold C/posedge D/posedge limit=50 ticks=50 limit=-50 ticks=0 events=0
+SHC_OBJECT tb.zero_limits setuphold C/posedge D/posedge limit=0 ticks=0 limit=0 ticks=0 events=0
+SHC_COMPLETE objects=6 callbacks=0
+PASSED

@@ -1,0 +1,19 @@
+{
+    "type": "normal",
+    "source": "setuphold_negative_window_hdl.v",
+    "iverilog-args": [
+        "-g2012",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ],
+    "vpi-sources": [
+        "vpi/setuphold_audit.c"
+    ],
+    "gold": "setuphold_negative_window_hdl",
+    "vlog95": {
+        "__comment": "The warnings give the line of the translated file.",
+        "gold": "setuphold_negative_window_hdl-vlog95"
+    }
+}
