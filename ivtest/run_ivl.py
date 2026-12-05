@@ -164,7 +164,10 @@ def run_CE(options: dict, cfg: dict) -> list:
 
     # Run as vlog95 if needed.
     if cfg['vlog95']:
-        options['iverilog_args'].extend(["-tvlog95", "-pfileline=1", "-pspacing=4"])
+        # These go first: the test's own arguments may end with extra source
+        # files, and a getopt that does not reorder its arguments (BSD,
+        # macOS) takes everything after the first file as a file.
+        options['iverilog_args'][0:0] = ["-tvlog95", "-pfileline=1", "-pspacing=4"]
         ivl_cmd = assemble_iverilog_cmd(options, cfg, 'vlog95.v')
     else:
         ivl_cmd = assemble_iverilog_cmd(options, cfg, 'a.out')
@@ -309,7 +312,10 @@ def do_run_normal(options: dict, cfg: dict, expected_fail: bool,
 
     # Run the vlog95 translation if needed.
     if cfg['vlog95']:
-        options['iverilog_args'].extend(["-tvlog95", "-pfileline=1", "-pspacing=4"])
+        # These go first: the test's own arguments may end with extra source
+        # files, and a getopt that does not reorder its arguments (BSD,
+        # macOS) takes everything after the first file as a file.
+        options['iverilog_args'][0:0] = ["-tvlog95", "-pfileline=1", "-pspacing=4"]
         ivl_tcmd = assemble_iverilog_cmd(options, cfg, 'vlog95.v')
         ivl_tres = run_cmd(ivl_tcmd)
 
