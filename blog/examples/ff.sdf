@@ -1,0 +1,19 @@
+(DELAYFILE
+ (SDFVERSION "3.0")
+ (DESIGN "tb")
+ (DIVIDER .)
+ (TIMESCALE 1ns)
+ (CELL
+  (CELLTYPE "sky130_fd_sc_hd__dfrtp_1")
+  (INSTANCE)
+  (DELAY
+   (ABSOLUTE
+    (IOPATH CLK Q (0.35::0.40) (0.33::0.38))
+    (IOPATH RESET_B Q () (0.25::0.30))))
+  (TIMINGCHECK
+   (REMOVAL (posedge RESET_B) (posedge CLK) (0.296::0.296))
+   (RECOVERY (posedge RESET_B) (posedge CLK) (-0.228::-0.228))
+   (HOLD (posedge D) (posedge CLK) (-0.043::-0.055))
+   (HOLD (negedge D) (posedge CLK) (-0.053::-0.073))
+   (SETUP (posedge D) (posedge CLK) (0.069::0.083))
+   (SETUP (negedge D) (posedge CLK) (0.121::0.143)))))
