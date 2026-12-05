@@ -983,14 +983,13 @@ void compile_compiletf(struct __vpiSysTaskCall*obj)
 // Keep one transport per raw source while linking the timing declarations
 // and their separately named delayed terminals.
 static std::map<std::string,vvp_net_t*> timing_delays;
-static std::set<std::string> restricted_timing_sources;
 
 static vvp_net_t* timing_delay(const char*source)
 {
       auto&stream = timing_delays[source];
       if (!stream) {
             stream = new vvp_net_t;
-            stream->fun = new vvp_fun_tchk_delay(stream);
+            stream->fun = new vvp_fun_tchk_delay;
             input_connect(stream, 0, strdup(source));
       }
       return stream;
@@ -1045,16 +1044,7 @@ void compile_cleanup(void)
       } while (nerrs && !last);
 
       compile_errors += nerrs;
-      for (auto&entry : timing_delays) {
-            auto*stream = static_cast<vvp_fun_tchk_delay*>(entry.second->fun);
-            stream->unsupported_consumer |= restricted_timing_sources.count(entry.first) != 0;
-            if (stream->configure(nullptr, 0, 0, false)) {
-                  yyerror("incompatible shared delayed-data constraints on SETUPHOLD");
-                  compile_errors += 1;
-            }
-      }
       timing_delays.clear();
-      restricted_timing_sources.clear();
 
       if (verbose_flag) {
 	    fprintf(stderr, " ... Removing symbol tables\n");
@@ -2343,6 +2333,26 @@ void compile_island(char*label, char*type)
       free(type);
 }
 
+/* A .tchk_group record precedes each single-bit check that was made from a
+ * declaration with a vector terminal. The number is unique in the design,
+ * so one group exists per instance of the declaring scope. */
+static vvp_tchk_group* pending_tchk_group = nullptr;
+
+void compile_tchk_group(unsigned long id)
+{
+      static std::map<std::pair<__vpiScope*, unsigned long>, vvp_tchk_group*> groups;
+      vvp_tchk_group*&group = groups[std::make_pair(vpip_peek_current_scope(), id)];
+      if (!group) group = new vvp_tchk_group;
+      pending_tchk_group = group;
+}
+
+static vvp_tchk_group* take_tchk_group()
+{
+      vvp_tchk_group*group = pending_tchk_group;
+      pending_tchk_group = nullptr;
+      return group;
+}
+
 /* A missing expression (3) is valid for any of the four evaluation tables.
  * The optional forms use the same 0/1 case equality and 2 bare encoding
  * as the two-event VPI terminal. */
@@ -2365,6 +2375,7 @@ void compile_tchk_width(unsigned file_idx, unsigned lineno, char* edge_nm,
       else if (strcmp(edge_nm, "negedge") == 0) start_edge = -1;
       delete[] edge_nm;
       __vpiScope* scope = vpip_peek_current_scope();
+      vvp_tchk_group* group = take_tchk_group();
       vvp_time64_t limit_ticks, threshold_ticks;
       if (!start_edge || !valid_pulse_condition(condition_code, condition_form) ||
           !vpip_tchk_delay_to_ticks(limit, scope, limit_ticks) ||
@@ -2383,7 +2394,7 @@ void compile_tchk_width(unsigned file_idx, unsigned lineno, char* edge_nm,
       net->fun = fun;
       __vpiTchkWidth* obj = new __vpiTchkWidth(scope, file_idx, lineno, fun, condition_form);
       fun->vpi_tchk = obj;
-      restricted_timing_sources.insert(reference.text);
+      fun->group = group;
       input_connect(net, 0, strdup(reference.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
@@ -2402,6 +2413,7 @@ void compile_tchk_period(unsigned file_idx, unsigned lineno, char* edge_nm,
       else if (strcmp(edge_nm, "negedge") == 0) reference_edge = -1;
       delete[] edge_nm;
       __vpiScope* scope = vpip_peek_current_scope();
+      vvp_tchk_group* group = take_tchk_group();
       vvp_time64_t limit_ticks;
       if (!reference_edge || !valid_pulse_condition(condition_code, condition_form) ||
           !vpip_tchk_delay_to_ticks(limit, scope, limit_ticks)) {
@@ -2418,7 +2430,7 @@ void compile_tchk_period(unsigned file_idx, unsigned lineno, char* edge_nm,
       net->fun = fun;
       __vpiTchkPeriod* obj = new __vpiTchkPeriod(scope, file_idx, lineno, fun, condition_form);
       fun->vpi_tchk = obj;
-      restricted_timing_sources.insert(reference.text);
+      fun->group = group;
       input_connect(net, 0, strdup(reference.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
@@ -2450,6 +2462,7 @@ void compile_tchk_two_event(int kind, unsigned file_idx, unsigned lineno,
       delete[] reference_edge_text;
       delete[] data_edge_text;
       __vpiScope* scope = vpip_peek_current_scope();
+      vvp_tchk_group* group = take_tchk_group();
       // Condition labels are quoted VVP strings (new[]); deferred VPI lookups
       // take malloc-owned labels. An empty label denotes an unqualified role.
       char* reference_condition_label = reference_condition && *reference_condition
@@ -2480,9 +2493,8 @@ void compile_tchk_two_event(int kind, unsigned file_idx, unsigned lineno,
       obj->reference_condition_mode_ = reference_condition_mode;
       obj->data_condition_mode_ = data_condition_mode;
       fun->vpi_tchk = obj;
-      restricted_timing_sources.insert(reference.text);
+      fun->group = group;
       input_connect(net, 0, strdup(reference.text));
-      restricted_timing_sources.insert(data.text);
       input_connect(net, 1, strdup(data.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       compile_vpi_lookup(&obj->data_, data.text);
@@ -2496,12 +2508,94 @@ void compile_tchk_two_event(int kind, unsigned file_idx, unsigned lineno,
 }
 
 
-void compile_tchk_recrem(unsigned file_idx, unsigned lineno,
-                            char* reference_edge_text, struct symb_s reference,
-                            char* data_edge_text, struct symb_s data,
-                            double recovery_limit, double removal_limit, char* notifier,
-                            char* reference_condition, uint64_t reference_condition_value,
-                            char* data_condition, uint64_t data_condition_value)
+/* Condition labels are quoted VVP strings (new[]); deferred VPI lookups take
+ * malloc-owned labels. An empty label denotes an unqualified role. */
+static char* tchk_condition_label(char*text)
+{
+      char*label = text && *text ? strdup(text) : nullptr;
+      delete[] text;
+      return label;
+}
+
+/* $skew, $timeskew, $fullskew and $nochange. The record always has every
+ * field: two limits, the flags (1 event based, 2 remain active), a notifier
+ * label or an empty string, and both qualifier labels with their modes. */
+void compile_tchk_skew(unsigned file_idx, unsigned lineno, char* kind_text,
+                       char* reference_edge_text, struct symb_s reference,
+                       char* data_edge_text, struct symb_s data,
+                       double limit, double limit2, uint64_t flags,
+                       char* notifier,
+                       char* reference_condition, uint64_t reference_condition_mode,
+                       char* data_condition, uint64_t data_condition_mode)
+{
+      static const char*const kinds[] = {"skew", "timeskew", "fullskew", "nochange"};
+      int kind = -1;
+      for (int idx = 0; idx < 4; idx += 1)
+            if (strcmp(kind_text, kinds[idx]) == 0) kind = idx;
+      delete[] kind_text;
+      int reference_edge = 0, data_edge = 0;
+      bool edges_valid = parse_tchk_event_edge(reference_edge_text, reference_edge)
+                      && parse_tchk_event_edge(data_edge_text, data_edge);
+      delete[] reference_edge_text;
+      delete[] data_edge_text;
+      __vpiScope* scope = vpip_peek_current_scope();
+      vvp_tchk_group* group = take_tchk_group();
+      char* labels[2] = {tchk_condition_label(reference_condition),
+                         tchk_condition_label(data_condition)};
+      const bool offsets = kind == vvp_fun_tchk_skew::NOCHANGE;
+      vvp_time64_t ticks[2];
+      if (kind < 0 || !edges_valid || (offsets && reference_edge == 0)
+          || reference_condition_mode > 2 || data_condition_mode > 2
+          || ((limit < 0 || limit2 < 0) && !offsets)
+          || !vpip_tchk_delay_to_ticks(std::fabs(limit), scope, ticks[0])
+          || !vpip_tchk_delay_to_ticks(std::fabs(limit2), scope, ticks[1])
+          || ticks[0] > (vvp_time64_t)INT64_MAX || ticks[1] > (vvp_time64_t)INT64_MAX) {
+            yyerror("invalid skew or nochange timing-check record");
+            compile_errors += 1;
+            free(reference.text);
+            free(data.text);
+            free(notifier);
+            for (char*label : labels) free(label);
+            return;
+      }
+
+      vvp_net_t* net = new vvp_net_t;
+      vvp_fun_tchk_skew* fun = new vvp_fun_tchk_skew(
+            static_cast<vvp_fun_tchk_skew::kind_t>(kind), reference_edge, data_edge,
+            limit < 0 ? -(int64_t)ticks[0] : (int64_t)ticks[0],
+            limit2 < 0 ? -(int64_t)ticks[1] : (int64_t)ticks[1],
+            (flags & 1) != 0, (flags & 2) != 0,
+            reference_condition_mode != 0, data_condition_mode != 0);
+      net->fun = fun;
+      __vpiTchkSkew* obj = new __vpiTchkSkew(scope, file_idx, lineno, fun);
+      obj->reference_condition_mode_ = reference_condition_mode;
+      obj->data_condition_mode_ = data_condition_mode;
+      fun->vpi_tchk = obj;
+      fun->group = group;
+      input_connect(net, 0, strdup(reference.text));
+      input_connect(net, 1, strdup(data.text));
+      compile_vpi_lookup(&obj->reference_, reference.text);
+      compile_vpi_lookup(&obj->data_, data.text);
+      if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
+      else free(notifier);
+      if (labels[0]) compile_vpi_lookup(&obj->reference_condition_, labels[0]);
+      if (labels[1]) compile_vpi_lookup(&obj->data_condition_, labels[1]);
+      vpip_attach_to_current_scope(obj);
+}
+
+/* $recrem and $setuphold share one run-time check. Condition labels are
+ * quoted VVP strings (new[]); deferred VPI lookups take malloc-owned labels.
+ * An empty label denotes an unqualified role. */
+
+template <class FUN, class OBJ>
+static void compile_tchk_window(const char*kind, unsigned file_idx, unsigned lineno,
+                                char* reference_edge_text, struct symb_s reference,
+                                char* data_edge_text, struct symb_s data,
+                                double first_limit, double second_limit, char* notifier,
+                                char* reference_condition, uint64_t reference_condition_value,
+                                char* data_condition, uint64_t data_condition_value,
+                                char* timestamp_condition, uint64_t timestamp_condition_value,
+                                char* timecheck_condition, uint64_t timecheck_condition_value)
 {
       int reference_edge = 0, data_edge = 0;
       bool edges_valid = parse_tchk_event_edge(reference_edge_text, reference_edge)
@@ -2509,128 +2603,108 @@ void compile_tchk_recrem(unsigned file_idx, unsigned lineno,
       delete[] reference_edge_text;
       delete[] data_edge_text;
       __vpiScope* scope = vpip_peek_current_scope();
-      // Condition labels are quoted VVP strings (new[]); deferred VPI lookups
-      // take malloc-owned labels. An empty label denotes an unqualified role.
-      char* reference_condition_label = reference_condition && *reference_condition
-            ? strdup(reference_condition) : nullptr;
-      char* data_condition_label = data_condition && *data_condition
-            ? strdup(data_condition) : nullptr;
-      delete[] reference_condition;
-      delete[] data_condition;
-      vvp_time64_t recovery_ticks, removal_ticks;
+      vvp_tchk_group* group = take_tchk_group();
+      char* labels[4] = {tchk_condition_label(reference_condition),
+                         tchk_condition_label(data_condition),
+                         tchk_condition_label(timestamp_condition),
+                         tchk_condition_label(timecheck_condition)};
+      vvp_time64_t ticks[2];
       if (!edges_valid || reference_condition_value > 2 || data_condition_value > 2
-          || !vpip_tchk_delay_to_ticks(recovery_limit, scope, recovery_ticks) ||
-          !vpip_tchk_delay_to_ticks(removal_limit, scope, removal_ticks)) {
-            yyerror("invalid RECREM edge or unrepresentable limits");
+          || timestamp_condition_value > 2 || timecheck_condition_value > 2
+          || !vpip_tchk_delay_to_ticks(std::fabs(first_limit), scope, ticks[0])
+          || !vpip_tchk_delay_to_ticks(std::fabs(second_limit), scope, ticks[1])
+          || ticks[0] > (vvp_time64_t)INT64_MAX || ticks[1] > (vvp_time64_t)INT64_MAX) {
+            char message[96];
+            snprintf(message, sizeof message,
+                     "invalid %s edge, condition mode or unrepresentable limit", kind);
+            yyerror(message);
+            compile_errors += 1;
             free(reference.text);
             free(data.text);
             free(notifier);
-            free(reference_condition_label);
-            free(data_condition_label);
+            for (char*label : labels) free(label);
             return;
       }
 
       vvp_net_t* net = new vvp_net_t;
-      vvp_fun_tchk_recrem* fun = new vvp_fun_tchk_recrem(
-            reference_edge, data_edge, recovery_ticks, removal_ticks,
-            reference_condition_value == 0 ? 0 : 1,
-            data_condition_value == 0 ? 0 : 1);
+      FUN* fun = new FUN(reference_edge, data_edge,
+                         first_limit < 0 ? -(int64_t)ticks[0] : (int64_t)ticks[0],
+                         second_limit < 0 ? -(int64_t)ticks[1] : (int64_t)ticks[1],
+                         reference_condition_value != 0, data_condition_value != 0);
       net->fun = fun;
-      __vpiTchkRecRem* obj = new __vpiTchkRecRem(scope, file_idx, lineno, fun);
+      OBJ* obj = new OBJ(scope, file_idx, lineno, fun);
       obj->reference_condition_mode_ = reference_condition_value;
       obj->data_condition_mode_ = data_condition_value;
-      fun->vpi_tchk = obj;
-      restricted_timing_sources.insert(reference.text);
+      fun->stamp_condition_values[0] = timestamp_condition_value != 0;
+      fun->stamp_condition_values[1] = timecheck_condition_value != 0;
+      fun->vpi.self = obj;
+      fun->group = group;
+      fun->vpi.reference = &obj->reference_;
+      fun->vpi.data = &obj->data_;
+      fun->vpi.notifier = &obj->notifier_;
+      fun->vpi.reference_condition = &obj->reference_condition_;
+      fun->vpi.data_condition = &obj->data_condition_;
+      fun->vpi.timestamp_condition = &obj->timestamp_condition_;
+      fun->vpi.timecheck_condition = &obj->timecheck_condition_;
+      fun->vpi.scope = scope;
+      fun->vpi.file_idx = file_idx;
+      fun->vpi.lineno = lineno;
+
+      // Ports 0 and 1 see the raw terminals, ports 2 and 3 the transport
+      // stream of each terminal, which the named delayed nets also follow.
+      vvp_net_t*reference_stream = timing_delay(reference.text);
+      vvp_net_t*data_stream = timing_delay(data.text);
+      fun->stream[0] = static_cast<vvp_fun_tchk_delay*>(reference_stream->fun);
+      fun->stream[1] = static_cast<vvp_fun_tchk_delay*>(data_stream->fun);
+      fun->stream[0]->checks.push_back(fun);
+      if (fun->stream[1] != fun->stream[0]) fun->stream[1]->checks.push_back(fun);
+      reference_stream->link(vvp_net_ptr_t(net, 2));
+      data_stream->link(vvp_net_ptr_t(net, 3));
       input_connect(net, 0, strdup(reference.text));
-      restricted_timing_sources.insert(data.text);
       input_connect(net, 1, strdup(data.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       compile_vpi_lookup(&obj->data_, data.text);
       if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
       else free(notifier);
-      if (reference_condition_label)
-            compile_vpi_lookup(&obj->reference_condition_, reference_condition_label);
-      if (data_condition_label)
-            compile_vpi_lookup(&obj->data_condition_, data_condition_label);
+      if (labels[0]) compile_vpi_lookup(&obj->reference_condition_, labels[0]);
+      if (labels[1]) compile_vpi_lookup(&obj->data_condition_, labels[1]);
+      if (labels[2]) compile_vpi_lookup(&obj->timestamp_condition_, labels[2]);
+      if (labels[3]) compile_vpi_lookup(&obj->timecheck_condition_, labels[3]);
       vpip_attach_to_current_scope(obj);
 }
 
+void compile_tchk_recrem(unsigned file_idx, unsigned lineno,
+                         char* reference_edge_text, struct symb_s reference,
+                         char* data_edge_text, struct symb_s data,
+                         double recovery_limit, double removal_limit, char* notifier,
+                         char* reference_condition, uint64_t reference_condition_value,
+                         char* data_condition, uint64_t data_condition_value,
+                         char* timestamp_condition, uint64_t timestamp_condition_value,
+                         char* timecheck_condition, uint64_t timecheck_condition_value)
+{
+      compile_tchk_window<vvp_fun_tchk_recrem, __vpiTchkRecRem>(
+            "RECREM", file_idx, lineno, reference_edge_text, reference,
+            data_edge_text, data, recovery_limit, removal_limit, notifier,
+            reference_condition, reference_condition_value,
+            data_condition, data_condition_value,
+            timestamp_condition, timestamp_condition_value,
+            timecheck_condition, timecheck_condition_value);
+}
 
 void compile_tchk_setuphold(unsigned file_idx, unsigned lineno,
                             char* reference_edge_text, struct symb_s reference,
                             char* data_edge_text, struct symb_s data,
                             double setup_limit, double hold_limit, char* notifier,
                             char* reference_condition, uint64_t reference_condition_value,
-                            char* data_condition, uint64_t data_condition_value)
+                            char* data_condition, uint64_t data_condition_value,
+                            char* timestamp_condition, uint64_t timestamp_condition_value,
+                            char* timecheck_condition, uint64_t timecheck_condition_value)
 {
-      int reference_edge = 0, data_edge = 0;
-      bool edges_valid = parse_tchk_event_edge(reference_edge_text, reference_edge)
-                      && parse_tchk_event_edge(data_edge_text, data_edge);
-      delete[] reference_edge_text;
-      delete[] data_edge_text;
-      __vpiScope* scope = vpip_peek_current_scope();
-      // Condition labels are quoted VVP strings (new[]); deferred VPI lookups
-      // take malloc-owned labels. An empty label denotes an unqualified role.
-      char* reference_condition_label = reference_condition && *reference_condition
-            ? strdup(reference_condition) : nullptr;
-      char* data_condition_label = data_condition && *data_condition
-            ? strdup(data_condition) : nullptr;
-      delete[] reference_condition;
-      delete[] data_condition;
-      vvp_time64_t setup_ticks, hold_ticks;
-      if (!edges_valid || reference_condition_value > 2 || data_condition_value > 2
-          || !vpip_tchk_delay_to_ticks(setup_limit, scope, setup_ticks) ||
-          !vpip_tchk_delay_to_ticks(std::fabs(hold_limit), scope, hold_ticks)) {
-            yyerror("invalid SETUPHOLD edge, condition mode or unrepresentable limit");
-            compile_errors += 1;
-            free(reference.text);
-            free(data.text);
-            free(notifier);
-            free(reference_condition_label);
-            free(data_condition_label);
-            return;
-      }
-
-      if (hold_limit < 0) {
-            vvp_time64_t recovered = 0;
-            if (!vpip_tchk_delay_to_ticks(vpip_time_to_scaled_real(hold_ticks, scope),
-                                          scope, recovered) || recovered != hold_ticks) {
-                  yyerror("negative HOLD cannot be read back exactly");
-                  compile_errors += 1;
-                  free(reference.text);
-                  free(data.text);
-                  free(notifier);
-                  free(reference_condition_label);
-                  free(data_condition_label);
-                  return;
-            }
-      }
-      vvp_net_t* net = new vvp_net_t;
-      vvp_fun_tchk_setuphold* fun = new vvp_fun_tchk_setuphold(
-            reference_edge, data_edge, setup_ticks, hold_ticks,
-            reference_condition_value != 0, data_condition_value != 0);
-      net->fun = fun;
-      __vpiTchkSetupHold* obj = new __vpiTchkSetupHold(scope, file_idx, lineno, fun);
-      obj->reference_condition_mode_ = reference_condition_value;
-      obj->data_condition_mode_ = data_condition_value;
-      fun->vpi_tchk = obj;
-      vvp_net_t*stream_net = timing_delay(data.text);
-      auto*stream = static_cast<vvp_fun_tchk_delay*>(stream_net->fun);
-      fun->data_transport = stream;
-      fun->negative_hold = hold_limit < 0 && hold_ticks != 0;
-      stream->checks.push_back(fun);
-      stream->unsupported_consumer |= reference_condition_label || data_condition_label;
-      restricted_timing_sources.insert(reference.text);
-      stream_net->link(vvp_net_ptr_t(net, 2));
-      input_connect(net, 0, strdup(reference.text));
-      input_connect(net, 1, strdup(data.text));
-      compile_vpi_lookup(&obj->reference_, reference.text);
-      compile_vpi_lookup(&obj->data_, data.text);
-      if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
-      else free(notifier);
-      if (reference_condition_label)
-            compile_vpi_lookup(&obj->reference_condition_, reference_condition_label);
-      if (data_condition_label)
-            compile_vpi_lookup(&obj->data_condition_, data_condition_label);
-      vpip_attach_to_current_scope(obj);
+      compile_tchk_window<vvp_fun_tchk_setuphold, __vpiTchkSetupHold>(
+            "SETUPHOLD", file_idx, lineno, reference_edge_text, reference,
+            data_edge_text, data, setup_limit, hold_limit, notifier,
+            reference_condition, reference_condition_value,
+            data_condition, data_condition_value,
+            timestamp_condition, timestamp_condition_value,
+            timecheck_condition, timecheck_condition_value);
 }

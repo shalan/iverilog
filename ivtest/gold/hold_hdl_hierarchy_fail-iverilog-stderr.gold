@@ -1,2 +1,2 @@
-ivltests/hold_hdl_hierarchy_fail.v:7: error: $hold data must be an unselected local scalar signal.
+ivltests/hold_hdl_hierarchy_fail.v:7: error: $hold data must be a local logic or bit signal, or a constant bit or part select of a local vector.
 1 error(s) during elaboration.

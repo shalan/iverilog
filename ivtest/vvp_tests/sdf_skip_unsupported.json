@@ -1,0 +1,16 @@
+{
+    "type": "normal",
+    "source": "sdf_skip_unsupported.v",
+    "iverilog-args": [
+        "-g2012",
+        "-gspecify",
+        "-ginterconnect",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ],
+    "vlog95": {
+        "__comment": "Generate scopes and real arrays are not translated by vlog95",
+        "type": "CE"
+    }
+}

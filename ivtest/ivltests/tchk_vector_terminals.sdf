@@ -1,0 +1,6 @@
+(DELAYFILE (SDFVERSION "3.0") (DIVIDER .) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "vcell") (INSTANCE)
+  (TIMINGCHECK
+    (SETUP d[1] (posedge clk) (3.0))
+    (SETUPHOLD e (posedge clk) (2.0) (1.0))
+  )))

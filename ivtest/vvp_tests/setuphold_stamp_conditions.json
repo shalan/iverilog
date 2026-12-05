@@ -1,0 +1,11 @@
+{
+    "type": "normal",
+    "source": "setuphold_stamp_conditions.v",
+    "iverilog-args": [
+        "-g2005",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ]
+}

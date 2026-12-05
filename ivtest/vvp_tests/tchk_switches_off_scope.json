@@ -1,0 +1,15 @@
+{
+    "type": "normal",
+    "source": "tchk_switches.v",
+    "iverilog-args": [
+        "-g2005",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ],
+    "vvp-args-extended": [
+        "+tchk_off=tb.b",
+        "+expect_b=0"
+    ]
+}

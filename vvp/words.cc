@@ -30,6 +30,8 @@
 # include  <cstdlib>
 # include  <cstring>
 # include  <iostream>
+# include  <set>
+# include  <string>
 # include  <cassert>
 
 using namespace std;
@@ -340,6 +342,15 @@ class __compile_net_resolv : public base_net_resolv {
  * references into the net.
  */
 
+// Labels of nets that have a VPI object but are not listed in their scope.
+static bool hide_next_net = false;
+static std::set<std::string> hidden_net_labels;
+
+void compile_net_hidden(void)
+{
+      hide_next_net = true;
+}
+
 static void do_compile_net(vvp_net_t*node, vvp_array_t array,
 			   __vpiScope*scope,
 			   char*my_label, char*name,
@@ -387,7 +398,7 @@ static void do_compile_net(vvp_net_t*node, vvp_array_t array,
 
       if (array)
 	    array->attach_word(array_addr, obj);
-      else if (obj)
+      else if (obj && !hidden_net_labels.count(my_label))
 	    vpip_attach_to_scope(scope,obj);
 
       free(my_label);
@@ -456,6 +467,8 @@ void compile_net(char*label, char*name, int msb, int lsb, bool vec_flag,
 		 int vpi_type_code, bool signed_flag, bool local_flag,
 		 unsigned argc, struct symb_s*argv)
 {
+      if (hide_next_net) hidden_net_labels.insert(label);
+      hide_next_net = false;
       __compile_net(label, name, 0, 0, msb, lsb, vec_flag,
 		    vpi_type_code, signed_flag, local_flag,
 		    argc, argv);

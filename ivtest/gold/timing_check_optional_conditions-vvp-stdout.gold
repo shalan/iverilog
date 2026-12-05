@@ -1,2 +1,5 @@
+Timing violation: $setuphold setup at 24 (module units), interval=3 limit=10, ivltests/timing_check_optional_conditions.v:12, scope=tb.u
+Timing violation: $recrem recovery at 24 (module units), interval=4 limit=10, ivltests/timing_check_optional_conditions.v:16, scope=tb.u
+Timing violation: $recrem recovery at 24 (module units), interval=4 limit=10, ivltests/timing_check_optional_conditions.v:14, scope=tb.u
 Timing violation: $setup at 24 (module units), interval=3 limit=10, ivltests/timing_check_optional_conditions.v:17, scope=tb.u
 PASSED

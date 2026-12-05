@@ -532,6 +532,55 @@ reference delivery, after updating the previous physical reference value. It
 has no event input of its own. An unmatched condition leaves timing history
 unchanged. Omitting the suffix preserves the unconditional record behavior.
 
+The combined two-event checks take both limits as signed reals, in
+declaration order, and may carry event and stamp conditions::
+
+        .tchk_setuphold <file> <line>, "<edge>", <reference>, "<edge>", <data>, <setup>, <hold>, <notifier>;
+        .tchk_recrem <file> <line>, "<edge>", <reference>, "<edge>", <data>, <recovery>, <removal>, <notifier>;
+
+Two optional suffixes follow the notifier. The first holds the ``&&&``
+qualifiers of the reference and data events, the second the timestamp and
+timecheck conditions; the second requires the first::
+
+        ..., <notifier>, "<ref-cond>", <mode>, "<data-cond>", <mode>;
+        ..., <notifier>, "<ref-cond>", <mode>, "<data-cond>", <mode>, "<timestamp-cond>", <mode>, "<timecheck-cond>", <mode>;
+
+A condition is a quoted scalar signal label, or ``""`` when that role has no
+condition. ``<mode>`` is 0 for case equality to zero, 1 for case equality to
+one and 2 for a bare signal, which also requires a 1.
+
+Each raw terminal of these checks has one transport stream per instance.
+A named delayed net is driven from the stream of its source::
+
+        <label> .tchk_delay <source>;
+
+The stream delay is zero unless a negative limit requires otherwise. It is
+assigned by solving the limits of all checks connected through shared
+terminals, when simulation starts and again after a limit is changed
+through VPI.
+
+The skew checks and ``$nochange`` share one record::
+
+        .tchk_skew <file> <line>, "<kind>", "<edge>", <reference>, "<edge>", <data>, <limit>, <limit2>, <flags>, <notifier>, "<ref-cond>", <mode>, "<data-cond>", <mode>;
+
+``<kind>`` is ``skew``, ``timeskew``, ``fullskew`` or ``nochange``. An
+event without an edge has ``""`` for ``<edge>``. ``<limit2>`` is the second
+limit of ``$fullskew`` and the end offset of ``$nochange``, whose offsets
+are signed; it is 0 for the other two. ``<flags>`` is the sum of 1 for the
+event based flag and 2 for the remain active flag.
+
+A timing check terminal that is a vector is expanded by the compiler into
+one record per bit, or per pair of bits. The bits are scalar nets named
+as SDF names them (``d[3]``), declared with ``.net +`` so that they are VPI
+objects but are not listed in their scope. The records of one declaration
+are preceded by::
+
+        .tchk_group <number>;
+
+The number is unique in the scope and applies to the next timing check
+record only. Checks in one group, in one instance, report at most one
+violation and toggle the notifier at most once per time step.
+
 Array Index Statements
 ----------------------
 

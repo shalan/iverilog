@@ -464,8 +464,13 @@ class vpiPortInfo  : public __vpiHandle {
       vpiHandle vpi_handle(int code) override;
       vvp_net_t* get_port(void) const { return ref_; }
       vpiHandle vpi_iterate(int code) override;
+	// The delay of an input port, from every source (SDF PORT).
+      void vpi_get_delays(p_vpi_delay del) override;
+      void vpi_put_delays(p_vpi_delay del) override;
 
       std::vector<vpiPortBitInfo*> port_bits_;
+	// Present once the port has been given a delay.
+      class vvp_fun_intermodpath*delay_fun = nullptr;
 
     private:
       __vpiScope *parent_;
@@ -633,11 +638,15 @@ extern struct __vpiInterModPath* vpip_make_intermodpath(
       bool port1_has_index, int port1_bit_index,
       bool port2_has_index, int port2_bit_index);
 extern vpiHandle vpip_make_intermodpath_iterator(void);
+extern vpiHandle vpip_make_intermodpath_iterator(const vpiPortInfo*load);
+extern void vpip_port_get_delays(vpiPortInfo*port, p_vpi_delay delays);
+extern void vpip_port_put_delays(vpiPortInfo*port, p_vpi_delay delays);
 
 /* Unconditional timing checks and their borrowed signal terminals. */
 class vvp_fun_tchk_width;
 class vvp_fun_tchk_period;
 class vvp_fun_tchk_two_event;
+class vvp_fun_tchk_skew;
 class vvp_fun_tchk_recrem;
 class vvp_fun_tchk_setuphold;
 class __vpiTchkRefTerm : public __vpiHandle {
@@ -748,6 +757,37 @@ class __vpiTchkTwoEvent : public __vpiHandle {
       friend class vvp_fun_tchk_two_event;
 };
 
+class __vpiTchkSkew : public __vpiHandle {
+    public:
+      __vpiTchkSkew(__vpiScope* scope, unsigned file_idx, unsigned lineno,
+                    vvp_fun_tchk_skew* fun);
+      ~__vpiTchkSkew() override;
+
+      __vpiTchkSkew(const __vpiTchkSkew&) = delete;
+      __vpiTchkSkew& operator=(const __vpiTchkSkew&) = delete;
+
+      int get_type_code(void) const override { return vpiTchk; }
+      int vpi_get(int code) override;
+      vpiHandle vpi_handle(int code) override;
+      void vpi_get_delays(p_vpi_delay delays) override;
+      void vpi_put_delays(p_vpi_delay delays) override;
+      vpiHandle reference_;
+      vpiHandle data_;
+      vpiHandle notifier_;
+      vpiHandle reference_condition_;
+      vpiHandle data_condition_;
+      unsigned reference_condition_mode_;
+      unsigned data_condition_mode_;
+    private:
+      __vpiScope* scope_;
+      unsigned file_idx_;
+      unsigned lineno_;
+      vvp_fun_tchk_skew* fun_;
+      __vpiTchkRefTerm* reference_term_;
+      __vpiTchkRefTerm* data_term_;
+      friend class vvp_fun_tchk_skew;
+};
+
 class __vpiTchkRecRem : public __vpiHandle {
     public:
       __vpiTchkRecRem(__vpiScope* scope, unsigned file_idx, unsigned lineno,
@@ -763,11 +803,12 @@ class __vpiTchkRecRem : public __vpiHandle {
       void vpi_get_delays(p_vpi_delay delays) override;
       void vpi_put_delays(p_vpi_delay delays) override;
       vpiHandle reference_, data_, notifier_;
+      vpiHandle timestamp_condition_ = nullptr, timecheck_condition_ = nullptr;
       vpiHandle reference_condition_, data_condition_;
       unsigned reference_condition_mode_, data_condition_mode_;
     private:
       __vpiScope* scope_;
-      unsigned file_idx_, lineno_;
+      unsigned lineno_;
       vvp_fun_tchk_recrem* fun_;
       __vpiTchkRefTerm* reference_term_;
       __vpiTchkRefTerm* data_term_;
@@ -789,11 +830,12 @@ class __vpiTchkSetupHold : public __vpiHandle {
       void vpi_get_delays(p_vpi_delay delays) override;
       void vpi_put_delays(p_vpi_delay delays) override;
       vpiHandle reference_, data_, notifier_;
+      vpiHandle timestamp_condition_ = nullptr, timecheck_condition_ = nullptr;
       vpiHandle reference_condition_, data_condition_;
       unsigned reference_condition_mode_, data_condition_mode_;
     private:
       __vpiScope* scope_;
-      unsigned file_idx_, lineno_;
+      unsigned lineno_;
       vvp_fun_tchk_setuphold* fun_;
       __vpiTchkRefTerm* reference_term_;
       __vpiTchkRefTerm* data_term_;

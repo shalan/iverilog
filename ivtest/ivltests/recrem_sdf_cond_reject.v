@@ -24,7 +24,7 @@ $sdf_annotate("ivltests/recrem_sdf_cond_reject.sdf",tb);
 $rrc_population("tb.u",1); $rrc_population("tb.valid",1);
 $rrc_watch("tb.u", "recrem", "R", "posedge", "C", "posedge", 5, 5, 5, 5, "notifier", 1'b0, 0);
 $rrc_watch("tb.valid", "recrem", "R", "posedge", "C", "posedge", 20, 20, 8, 8, "notifier", 1'b0, 2, 115, 120);
-$rrc_watch("tb.neg_first", "recrem", "R", "posedge", "C", "posedge", 0, 0, 99, 99, "notifier", 1'b0, 0);
-$rrc_watch("tb.neg_second", "recrem", "R", "posedge", "C", "posedge", 99, 99, 0, 0, "notifier", 1'b0, 0);
+$rrc_watch("tb.neg_first", "recrem", "R", "posedge", "C", "posedge", -1, 0, 99, 99, "notifier", 1'b0, 0);
+$rrc_watch("tb.neg_second", "recrem", "R", "posedge", "C", "posedge", 99, 99, -1, 0, "notifier", 1'b0, 0);
 $rrc_start; #159; $rrc_finish; $finish; end
 endmodule

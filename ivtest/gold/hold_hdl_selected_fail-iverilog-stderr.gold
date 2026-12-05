@@ -1,2 +1,2 @@
-ivltests/hold_hdl_selected_fail.v:7: error: $hold data must be an unselected local scalar signal.
+ivltests/hold_hdl_selected_fail.v:7: error: $hold data select must be an in-range constant bit or part select of D.
 1 error(s) during elaboration.

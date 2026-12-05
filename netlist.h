@@ -982,6 +982,10 @@ class NetWidth : public LineInfo {
       double limit() const { return limit_; }
       double threshold() const { return threshold_; }
 
+      // Nonzero for the single-bit checks made from one declaration with
+      // a vector terminal. They report one violation per time step.
+      unsigned tchk_group = 0;
+
     private:
       NetScope*scope_;
       NetERef reference_;
@@ -1009,6 +1013,8 @@ class NetPeriod : public LineInfo {
       ivl_tchk_cond_t condition_kind() const { return condition_kind_; }
       bool posedge() const { return posedge_; }
       double limit() const { return limit_; }
+
+      unsigned tchk_group = 0;
 
     private:
       NetScope*scope_;
@@ -1048,6 +1054,8 @@ class NetTwoEventCheck : public LineInfo {
       int data_edge() const { return data_edge_; }
       double limit() const { return limit_; }
 
+      unsigned tchk_group = 0;
+
     private:
       NetScope*scope_;
       NetERef reference_, data_;
@@ -1078,18 +1086,70 @@ class NetRemoval : public NetTwoEventCheck {
       using NetTwoEventCheck::NetTwoEventCheck;
 };
 
+/* $skew, $timeskew, $fullskew and $nochange. The second limit is the
+ * data-first limit of $fullskew or the end edge offset of $nochange. */
+class NetSkewCheck : public NetTwoEventCheck {
+    public:
+      NetSkewCheck(ivl_skew_kind_t kind, NetScope*scope, NetNet*reference,
+                   NetNet*data, NetNet*notifier, int reference_edge, int data_edge,
+                   double limit, double limit2, bool event_based, bool remain_active,
+                   NetNet*reference_condition, ivl_tchk_cond_t reference_condition_kind,
+                   NetNet*data_condition, ivl_tchk_cond_t data_condition_kind)
+      : NetTwoEventCheck(scope, reference, data, notifier, reference_edge,
+                         data_edge, limit, reference_condition,
+                         reference_condition_kind, data_condition,
+                         data_condition_kind),
+        kind_(kind), limit2_(limit2), event_based_(event_based),
+        remain_active_(remain_active) { }
+      ivl_skew_kind_t kind() const { return kind_; }
+      double limit2() const { return limit2_; }
+      bool event_based() const { return event_based_; }
+      bool remain_active() const { return remain_active_; }
+    private:
+      ivl_skew_kind_t kind_;
+      double limit2_;
+      bool event_based_, remain_active_;
+};
+
+/* $setuphold and $recrem share the optional timestamp and timecheck
+ * conditions and the delayed terminals of the negative-limit form. */
+class NetWindowCheck : public NetTwoEventCheck {
+    public:
+      using NetTwoEventCheck::NetTwoEventCheck;
+      void set_stamp_conditions(NetNet*timestamp, ivl_tchk_cond_t timestamp_kind,
+                                NetNet*timecheck, ivl_tchk_cond_t timecheck_kind)
+      {
+            timestamp_condition_ = NetERef(timestamp);
+            timecheck_condition_ = NetERef(timecheck);
+            timestamp_condition_kind_ = timestamp_kind;
+            timecheck_condition_kind_ = timecheck_kind;
+      }
+      NetNet*timestamp_condition() const { return timestamp_condition_.get(); }
+      NetNet*timecheck_condition() const { return timecheck_condition_.get(); }
+      ivl_tchk_cond_t timestamp_condition_kind() const
+      { return timestamp_condition_kind_; }
+      ivl_tchk_cond_t timecheck_condition_kind() const
+      { return timecheck_condition_kind_; }
+      NetNet*delayed_reference = nullptr;
+      NetNet*delayed_data = nullptr;
+    private:
+      NetERef timestamp_condition_{nullptr}, timecheck_condition_{nullptr};
+      ivl_tchk_cond_t timestamp_condition_kind_ = IVL_TCHK_COND_NONE;
+      ivl_tchk_cond_t timecheck_condition_kind_ = IVL_TCHK_COND_NONE;
+};
+
 /* A combined check owns one notifier and two ordered limits. */
-class NetRecRem : public NetTwoEventCheck {
+class NetRecRem : public NetWindowCheck {
     public:
       NetRecRem(NetScope*scope, NetNet*reference, NetNet*data,
                    NetNet*notifier, int reference_edge, int data_edge,
                    double recovery_limit, double removal_limit,
                    NetNet*reference_condition, ivl_tchk_cond_t reference_condition_kind,
                    NetNet*data_condition, ivl_tchk_cond_t data_condition_kind)
-      : NetTwoEventCheck(scope, reference, data, notifier, reference_edge,
-                         data_edge, recovery_limit, reference_condition,
-                         reference_condition_kind, data_condition,
-                         data_condition_kind), removal_limit_(removal_limit) { }
+      : NetWindowCheck(scope, reference, data, notifier, reference_edge,
+                       data_edge, recovery_limit, reference_condition,
+                       reference_condition_kind, data_condition,
+                       data_condition_kind), removal_limit_(removal_limit) { }
       double recovery_limit() const { return limit(); }
       double removal_limit() const { return removal_limit_; }
     private:
@@ -1097,19 +1157,17 @@ class NetRecRem : public NetTwoEventCheck {
 };
 
 /* A combined check owns one notifier and two ordered limits. */
-class NetSetupHold : public NetTwoEventCheck {
+class NetSetupHold : public NetWindowCheck {
     public:
       NetSetupHold(NetScope*scope, NetNet*reference, NetNet*data,
                    NetNet*notifier, int reference_edge, int data_edge,
                    double setup_limit, double hold_limit,
                    NetNet*reference_condition, ivl_tchk_cond_t reference_condition_kind,
                    NetNet*data_condition, ivl_tchk_cond_t data_condition_kind)
-      : NetTwoEventCheck(scope, reference, data, notifier, reference_edge,
-                         data_edge, setup_limit, reference_condition,
-                         reference_condition_kind, data_condition,
-                         data_condition_kind), hold_limit_(hold_limit) { }
-      NetNet*delayed_reference = nullptr;
-      NetNet*delayed_data = nullptr;
+      : NetWindowCheck(scope, reference, data, notifier, reference_edge,
+                       data_edge, setup_limit, reference_condition,
+                       reference_condition_kind, data_condition,
+                       data_condition_kind), hold_limit_(hold_limit) { }
       double setup_limit() const { return limit(); }
       double hold_limit() const { return hold_limit_; }
     private:
@@ -1303,6 +1361,8 @@ class NetScope : public Definitions, public Attrib {
       { recoveries_.push_back(std::move(check)); }
       void add_removal(std::unique_ptr<NetRemoval> check)
       { removals_.push_back(std::move(check)); }
+      void add_skew(std::unique_ptr<NetSkewCheck> check)
+      { skews_.push_back(std::move(check)); }
       void add_recrem(std::unique_ptr<NetRecRem> check)
       { recrems_.push_back(std::move(check)); }
       void add_setuphold(std::unique_ptr<NetSetupHold> check)
@@ -1684,6 +1744,7 @@ class NetScope : public Definitions, public Attrib {
       std::vector<std::unique_ptr<NetHold> > holds_;
       std::vector<std::unique_ptr<NetRecovery> > recoveries_;
       std::vector<std::unique_ptr<NetRemoval> > removals_;
+      std::vector<std::unique_ptr<NetSkewCheck> > skews_;
       std::vector<std::unique_ptr<NetRecRem> > recrems_;
       std::vector<std::unique_ptr<NetSetupHold> > setupholds_;
 

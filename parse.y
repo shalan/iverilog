@@ -7504,18 +7504,11 @@ specify_item
   | K_Sfullskew '(' spec_reference_event ',' spec_reference_event
     ',' delay_value ',' delay_value fullskew_opt_args ')' ';'
       {
-	if (gn_specify_blocks_flag) {
-	      yywarn(@3, "warning: Timing checks are not supported.");
-	}
-	delete $3; // spec_reference_event
-	delete $5; // spec_reference_event
-	delete $7; // delay_value
-	delete $9; // delay_value
-
-	delete $10->notifier;
-	delete $10->event_based_flag;
-	delete $10->remain_active_flag;
-
+	PSkewCheck*check = new PSkewCheck(PSkewCheck::FULLSKEW, $3, $5, $7, $9,
+					  $10->notifier, $10->event_based_flag,
+					  $10->remain_active_flag);
+	FILE_NAME(check, @1);
+	pform_module_timing_check(check);
 	delete $10; // fullskew_opt_args
       }
   | K_Shold '(' spec_reference_event ',' spec_reference_event
@@ -7528,14 +7521,10 @@ specify_item
   | K_Snochange '(' spec_reference_event ',' spec_reference_event
 	  ',' delay_value ',' delay_value spec_notifier_opt ')' ';'
       {
-	if (gn_specify_blocks_flag) {
-	      yywarn(@3, "warning: Timing checks are not supported.");
-	}
-	delete $3; // spec_reference_event
-	delete $5; // spec_reference_event
-	delete $7; // delay_value
-	delete $9; // delay_value
-	delete $10; // spec_notifier_opt
+	PSkewCheck*check = new PSkewCheck(PSkewCheck::NOCHANGE, $3, $5, $7, $9,
+					  $10, nullptr, nullptr);
+	FILE_NAME(check, @1);
+	pform_module_timing_check(check);
       }
   | K_Speriod '(' spec_reference_event ',' delay_value
     spec_notifier_opt ')' ';'
@@ -7584,28 +7573,19 @@ specify_item
   | K_Sskew '(' spec_reference_event ',' spec_reference_event
     ',' delay_value spec_notifier_opt ')' ';'
       {
-	if (gn_specify_blocks_flag) {
-	      yywarn(@3, "warning: Timing checks are not supported.");
-	}
-	delete $3; // spec_reference_event
-	delete $5; // spec_reference_event
-	delete $7; // delay_value
-	delete $8; // spec_notifier_opt
+	PSkewCheck*check = new PSkewCheck(PSkewCheck::SKEW, $3, $5, $7, nullptr,
+					  $8, nullptr, nullptr);
+	FILE_NAME(check, @1);
+	pform_module_timing_check(check);
       }
   | K_Stimeskew '(' spec_reference_event ',' spec_reference_event
     ',' delay_value timeskew_opt_args ')' ';'
       {
-	if (gn_specify_blocks_flag) {
-	      yywarn(@3, "warning: Timing checks are not supported.");
-	}
-	delete $3; // spec_reference_event
-	delete $5; // spec_reference_event
-	delete $7; // delay_value
-
-	delete $8->notifier;
-	delete $8->event_based_flag;
-	delete $8->remain_active_flag;
-
+	PSkewCheck*check = new PSkewCheck(PSkewCheck::TIMESKEW, $3, $5, $7, nullptr,
+					  $8->notifier, $8->event_based_flag,
+					  $8->remain_active_flag);
+	FILE_NAME(check, @1);
+	pform_module_timing_check(check);
 	delete $8; // timeskew_opt_args
       }
   | K_Swidth '(' spec_reference_event ',' delay_value ',' expression

@@ -84,6 +84,12 @@ receives a ``specify`` block. The translated file must also be compiled with
 Scalar ``$period`` checks are emitted in the same way, with
 their selected edge, elaborated limit, and optional notifier.
 
+``$skew``, ``$timeskew``, ``$fullskew`` and ``$nochange`` are emitted with
+their limits, notifier and flags. A check with a vector, bit-select or
+part-select terminal is emitted as one scalar check per bit, on nets with
+escaped names such as ``\d[3]``; violations of bits that change together
+are then reported per bit rather than once.
+
 For either check the translator preserves the local scalar qualifier after
 ``&&&``, including its identifier, comparison operator and constant. An SDF
 WIDTH or PERIOD event with an explicit bare or case-equality condition can

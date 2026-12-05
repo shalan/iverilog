@@ -1,2 +1,2 @@
-ivltests/setuphold_hdl_selected_fail.v:7: error: $setuphold data must be an unselected local scalar signal.
+ivltests/setuphold_hdl_selected_fail.v:7: error: $setuphold data select must be an in-range constant bit or part select of D.
 1 error(s) during elaboration.

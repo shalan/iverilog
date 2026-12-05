@@ -105,6 +105,13 @@ void target_t::removal_check(const NetRemoval*check)
       errors += 1;
 }
 
+void target_t::skew_check(const NetSkewCheck*check)
+{
+      cerr << check->get_fileline() << ": error: target does not support $skew,"
+           << " $timeskew, $fullskew or $nochange." << endl;
+      errors += 1;
+}
+
 void target_t::recrem_check(const NetRecRem*check)
 {
       cerr << check->get_fileline() << ": error: target does not support $recrem." << endl;

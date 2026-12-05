@@ -1,0 +1,11 @@
+{
+    "type": "normal",
+    "source": "tchk_switches.v",
+    "iverilog-args": [
+        "-g2005",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ]
+}

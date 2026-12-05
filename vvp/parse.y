@@ -102,6 +102,7 @@ static struct __vpiModPath*modpath_dst = 0;
 %token K_SCOPE K_SFUNC K_SFUNC_E K_SHIFTL K_SHIFTR K_SHIFTRS
 %token K_SUBSTITUTE
 %token K_TCHK_WIDTH K_TCHK_PERIOD K_TCHK_SETUP K_TCHK_HOLD
+%token K_TCHK_GROUP K_TCHK_SKEW
 %token K_TCHK_RECOVERY K_TCHK_REMOVAL K_TCHK_RECREM
 %type <real> tchk_hold_real
 %token K_TCHK_DELAY
@@ -777,34 +778,60 @@ statement
                   delete[] $11;
                   compile_tchk_period($2, $3, $5, $7, $9, notifier, $13, $15, $16); }
 
-        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_REAL ',' T_SYMBOL ';'
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ';'
                 { compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, $17); }
-        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_REAL ',' T_STRING ';'
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ';'
                 { char* notifier = strdup($17);
                   delete[] $17;
                   compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, notifier); }
-        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_REAL ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
                 { compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, $17,
                                          $19, $21, $23, $25); }
-        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_REAL ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
                 { char* notifier = strdup($17);
                   delete[] $17;
                   compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, notifier,
                                          $19, $21, $23, $25); }
-        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' tchk_hold_real ',' T_SYMBOL ';'
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, $17,
+                                         $19, $21, $23, $25, $27, $29, $31, $33); }
+        | K_TCHK_RECREM T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { char* notifier = strdup($17);
+                  delete[] $17;
+                  compile_tchk_recrem($2, $3, $5, $7, $9, $11, $13, $15, notifier,
+                                         $19, $21, $23, $25, $27, $29, $31, $33); }
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ';'
                 { compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, $17); }
-        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' tchk_hold_real ',' T_STRING ';'
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ';'
                 { char* notifier = strdup($17);
                   delete[] $17;
                   compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, notifier); }
-        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' tchk_hold_real ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
                 { compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, $17,
                                          $19, $21, $23, $25); }
-        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' tchk_hold_real ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
                 { char* notifier = strdup($17);
                   delete[] $17;
                   compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, notifier,
                                          $19, $21, $23, $25); }
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, $17,
+                                         $19, $21, $23, $25, $27, $29, $31, $33); }
+        | K_TCHK_SETUPHOLD T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { char* notifier = strdup($17);
+                  delete[] $17;
+                  compile_tchk_setuphold($2, $3, $5, $7, $9, $11, $13, $15, notifier,
+                                         $19, $21, $23, $25, $27, $29, $31, $33); }
+        | K_TCHK_GROUP T_NUMBER ';'
+                { compile_tchk_group($2); }
+        | K_TCHK_SKEW T_NUMBER T_NUMBER ',' T_STRING ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_NUMBER ',' T_SYMBOL ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { compile_tchk_skew($2, $3, $5, $7, $9, $11, $13, $15, $17, $19, $21,
+                                    $23, $25, $27, $29); }
+        | K_TCHK_SKEW T_NUMBER T_NUMBER ',' T_STRING ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' tchk_hold_real ',' tchk_hold_real ',' T_NUMBER ',' T_STRING ',' T_STRING ',' T_NUMBER ',' T_STRING ',' T_NUMBER ';'
+                { char* notifier = strdup($21);
+                  delete[] $21;
+                  compile_tchk_skew($2, $3, $5, $7, $9, $11, $13, $15, $17, $19, notifier,
+                                    $23, $25, $27, $29); }
         | K_TCHK_SETUP T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_SYMBOL ';'
                 { compile_tchk_two_event(vpiSetup, $2, $3, $5, $7, $9, $11, $13, $15); }
         | K_TCHK_SETUP T_NUMBER T_NUMBER ',' T_STRING ',' symbol ',' T_STRING ',' symbol ',' T_REAL ',' T_STRING ';'
@@ -1164,6 +1191,7 @@ net_range
 
 local_flag
   : '*' { $$ = true; }
+  | '+' { compile_net_hidden(); $$ = false; }
   |     { $$ = false; }
   ;
 

@@ -19,6 +19,8 @@
  */
 
 # include "tchk.h"
+# include <cmath>
+# include <cstdint>
 # include "vpi_priv.h"
 
 /* The supported case-equality qualifier has a small, standard expression
@@ -326,6 +328,102 @@ void __vpiTchkTwoEvent::vpi_put_delays(p_vpi_delay delays)
       fun_->limit_ = value;
 }
 
+__vpiTchkSkew::__vpiTchkSkew(__vpiScope* scope, unsigned file_idx,
+                             unsigned lineno, vvp_fun_tchk_skew* fun)
+: reference_(nullptr), data_(nullptr), notifier_(nullptr),
+  reference_condition_(nullptr), data_condition_(nullptr),
+  reference_condition_mode_(2), data_condition_mode_(2), scope_(scope),
+  file_idx_(file_idx), lineno_(lineno), fun_(fun),
+  reference_term_(nullptr), data_term_(nullptr)
+{
+}
+
+__vpiTchkSkew::~__vpiTchkSkew()
+{
+      delete reference_term_;
+      delete data_term_;
+}
+
+int __vpiTchkSkew::vpi_get(int code)
+{
+      static const int types[] = {vpiSkew, vpiTimeskew, vpiFullskew, vpiNoChange};
+      switch (code) {
+          case vpiTchkType: return types[fun_->kind()];
+          case vpiLineNo: return lineno_;
+          default: return vpiUndefined;
+      }
+}
+
+vpiHandle __vpiTchkSkew::vpi_handle(int code)
+{
+      switch (code) {
+          case vpiScope: return scope_;
+          case vpiModule: return scope_;
+          case vpiTchkNotifier: return notifier_;
+          case vpiTchkRefTerm:
+            if (!reference_term_ && reference_)
+                  reference_term_ = new __vpiTchkRefTerm(
+                        tchk_vpi_edge(fun_->reference_edge()), reference_,
+                        reference_condition_, reference_condition_mode_);
+            return reference_term_;
+          case vpiTchkDataTerm:
+            if (!data_term_ && data_)
+                  data_term_ = new __vpiTchkRefTerm(
+                        tchk_vpi_edge(fun_->data_edge()), data_,
+                        data_condition_, data_condition_mode_);
+            return data_term_;
+          default: return nullptr;
+      }
+}
+
+/* $skew and $timeskew have one limit. $fullskew has two, and $nochange has
+ * the start and end edge offsets, which may be negative. */
+void __vpiTchkSkew::vpi_get_delays(p_vpi_delay delays)
+{
+      const bool two = fun_->kind() == vvp_fun_tchk_skew::FULLSKEW
+                    || fun_->kind() == vvp_fun_tchk_skew::NOCHANGE;
+      if (!delays || delays->no_of_delays != (two ? 2 : 1) || !delays->da) return;
+      for (int idx = 0; idx < delays->no_of_delays; idx += 1) {
+            int64_t ticks = fun_->limit(idx);
+            delays->da[idx].type = delays->time_type;
+            if (delays->time_type == vpiScaledRealTime) {
+                  double value = vpip_time_to_scaled_real(
+                        (vvp_time64_t)(ticks < 0 ? -ticks : ticks), scope_);
+                  delays->da[idx].real = ticks < 0 ? -value : value;
+            } else if (delays->time_type == vpiSimTime) {
+                  delays->da[idx].high = (uint64_t)ticks >> 32;
+                  delays->da[idx].low = (uint64_t)ticks & 0xffffffff;
+            }
+      }
+}
+
+void __vpiTchkSkew::vpi_put_delays(p_vpi_delay delays)
+{
+      const bool offsets = fun_->kind() == vvp_fun_tchk_skew::NOCHANGE;
+      const bool two = offsets || fun_->kind() == vvp_fun_tchk_skew::FULLSKEW;
+      if (!delays || delays->no_of_delays != (two ? 2 : 1) || !delays->da ||
+          delays->mtm_flag || delays->append_flag || delays->pulsere_flag) return;
+      int64_t values[2] = {0, 0};
+      for (int idx = 0; idx < delays->no_of_delays; idx += 1) {
+            if (delays->time_type == vpiScaledRealTime) {
+                  double real = delays->da[idx].real;
+                  vvp_time64_t ticks;
+                  if ((real < 0 && !offsets) ||
+                      !vpip_tchk_delay_to_ticks(real < 0 ? -real : real, scope_, ticks) ||
+                      ticks > (vvp_time64_t)INT64_MAX) {
+                        vpi_printf("VPI ERROR: invalid $%s limit\n", fun_->name());
+                        return;
+                  }
+                  values[idx] = real < 0 ? -(int64_t)ticks : (int64_t)ticks;
+            } else if (delays->time_type == vpiSimTime) {
+                  values[idx] = (int64_t)(((uint64_t)delays->da[idx].high << 32)
+                                          | delays->da[idx].low);
+            } else return;
+      }
+      for (int idx = 0; idx < delays->no_of_delays; idx += 1)
+            fun_->set_limit(idx, values[idx]);
+}
+
 int __vpiTchkRefTerm::vpi_get(int code)
 {
       return code == vpiEdge ? edge_ : vpiUndefined;
@@ -341,13 +439,13 @@ vpiHandle __vpiTchkRefTerm::vpi_handle(int code)
 }
 
 
-__vpiTchkRecRem::__vpiTchkRecRem(__vpiScope* scope, unsigned file_idx,
+__vpiTchkRecRem::__vpiTchkRecRem(__vpiScope* scope, unsigned /*file_idx*/,
                                        unsigned lineno,
                                        vvp_fun_tchk_recrem* fun)
 : reference_(nullptr), data_(nullptr), notifier_(nullptr),
   reference_condition_(nullptr), data_condition_(nullptr),
   reference_condition_mode_(1), data_condition_mode_(1), scope_(scope),
-  file_idx_(file_idx), lineno_(lineno), fun_(fun),
+  lineno_(lineno), fun_(fun),
   reference_term_(nullptr), data_term_(nullptr)
 {
 }
@@ -376,64 +474,93 @@ vpiHandle __vpiTchkRecRem::vpi_handle(int code)
           case vpiTchkRefTerm:
             if (!reference_term_ && reference_)
                   reference_term_ = new __vpiTchkRefTerm(
-                        tchk_vpi_edge(fun_->reference_edge_), reference_,
+                        tchk_vpi_edge(fun_->reference_edge()), reference_,
                         reference_condition_, reference_condition_mode_);
             return reference_term_;
           case vpiTchkDataTerm:
             if (!data_term_ && data_)
                   data_term_ = new __vpiTchkRefTerm(
-                        tchk_vpi_edge(fun_->data_edge_), data_,
+                        tchk_vpi_edge(fun_->data_edge()), data_,
                         data_condition_, data_condition_mode_);
             return data_term_;
           default: return nullptr;
       }
 }
 
-void __vpiTchkRecRem::vpi_get_delays(p_vpi_delay delays)
+static void tchk_window_get_delays(vvp_fun_tchk_window* fun, __vpiScope* scope,
+                                   p_vpi_delay delays)
 {
       if (!delays || delays->no_of_delays != 2 || !delays->da) return;
-      vvp_time64_t values[2] = {fun_->recovery_limit_, fun_->removal_limit_};
       for (unsigned idx = 0; idx < 2; idx += 1) {
+            int64_t value = fun->limit(idx);
             delays->da[idx].type = delays->time_type;
             if (delays->time_type == vpiScaledRealTime) {
-                  delays->da[idx].real = vpip_time_to_scaled_real(values[idx], scope_);
+                  delays->da[idx].real = value < 0
+                        ? -vpip_time_to_scaled_real((vvp_time64_t)(-value), scope)
+                        : vpip_time_to_scaled_real((vvp_time64_t)value, scope);
             } else if (delays->time_type == vpiSimTime) {
-                  delays->da[idx].high = values[idx] >> 32;
-                  delays->da[idx].low = values[idx] & 0xffffffff;
+                  // An unsigned simulation time cannot carry a negative limit.
+                  vvp_time64_t ticks = value < 0 ? 0 : (vvp_time64_t)value;
+                  delays->da[idx].high = ticks >> 32;
+                  delays->da[idx].low = ticks & 0xffffffff;
             }
       }
 }
 
-void __vpiTchkRecRem::vpi_put_delays(p_vpi_delay delays)
+/* Either limit may be negative when given as a scaled real. A NaN slot keeps
+ * the current limit, so an annotator can replace one limit of the pair
+ * without a lossy round trip through a real value. */
+static void tchk_window_put_delays(vvp_fun_tchk_window* fun, __vpiScope* scope,
+                                   p_vpi_delay delays, const char* kind,
+                                   const char* first, const char* second)
 {
       if (!delays || delays->no_of_delays != 2 || !delays->da ||
           delays->mtm_flag || delays->append_flag || delays->pulsere_flag) return;
-      vvp_time64_t values[2];
+      int64_t values[2];
       for (unsigned idx = 0; idx < 2; idx += 1) {
             if (delays->time_type == vpiScaledRealTime) {
-                  if (!vpip_tchk_delay_to_ticks(delays->da[idx].real, scope_, values[idx])) {
-                        vpi_printf("VPI ERROR: invalid RECREM %s limit\n",
-                                   idx == 0 ? "recovery" : "removal");
+                  double value = delays->da[idx].real;
+                  if (std::isnan(value)) {
+                        values[idx] = fun->limit(idx);
+                        continue;
+                  }
+                  vvp_time64_t ticks;
+                  if (!vpip_tchk_delay_to_ticks(std::fabs(value), scope, ticks) ||
+                      ticks > (vvp_time64_t)INT64_MAX) {
+                        vpi_printf("VPI ERROR: invalid %s %s limit\n", kind,
+                                   idx == 0 ? first : second);
                         return;
                   }
+                  values[idx] = value < 0 ? -(int64_t)ticks : (int64_t)ticks;
             } else if (delays->time_type == vpiSimTime) {
-                  values[idx] = ((vvp_time64_t) delays->da[idx].high << 32)
-                              | delays->da[idx].low;
+                  vvp_time64_t ticks = ((vvp_time64_t) delays->da[idx].high << 32)
+                                     | delays->da[idx].low;
+                  if (ticks > (vvp_time64_t)INT64_MAX) return;
+                  values[idx] = (int64_t)ticks;
             } else return;
       }
-      // Validate both slots before writing either one.
-      fun_->recovery_limit_ = values[0];
-      fun_->removal_limit_ = values[1];
+      // Both slots are valid before either one is written.
+      fun->set_limits(values[0], values[1]);
+}
+
+void __vpiTchkRecRem::vpi_get_delays(p_vpi_delay delays)
+{
+      tchk_window_get_delays(fun_, scope_, delays);
+}
+
+void __vpiTchkRecRem::vpi_put_delays(p_vpi_delay delays)
+{
+      tchk_window_put_delays(fun_, scope_, delays, "RECREM", "recovery", "removal");
 }
 
 
-__vpiTchkSetupHold::__vpiTchkSetupHold(__vpiScope* scope, unsigned file_idx,
+__vpiTchkSetupHold::__vpiTchkSetupHold(__vpiScope* scope, unsigned /*file_idx*/,
                                        unsigned lineno,
                                        vvp_fun_tchk_setuphold* fun)
 : reference_(nullptr), data_(nullptr), notifier_(nullptr),
   reference_condition_(nullptr), data_condition_(nullptr),
   reference_condition_mode_(1), data_condition_mode_(1), scope_(scope),
-  file_idx_(file_idx), lineno_(lineno), fun_(fun),
+  lineno_(lineno), fun_(fun),
   reference_term_(nullptr), data_term_(nullptr)
 {
 }
@@ -462,13 +589,13 @@ vpiHandle __vpiTchkSetupHold::vpi_handle(int code)
           case vpiTchkRefTerm:
             if (!reference_term_ && reference_)
                   reference_term_ = new __vpiTchkRefTerm(
-                        tchk_vpi_edge(fun_->reference_edge_), reference_,
+                        tchk_vpi_edge(fun_->reference_edge()), reference_,
                         reference_condition_, reference_condition_mode_);
             return reference_term_;
           case vpiTchkDataTerm:
             if (!data_term_ && data_)
                   data_term_ = new __vpiTchkRefTerm(
-                        tchk_vpi_edge(fun_->data_edge_), data_,
+                        tchk_vpi_edge(fun_->data_edge()), data_,
                         data_condition_, data_condition_mode_);
             return data_term_;
           default: return nullptr;
@@ -477,53 +604,10 @@ vpiHandle __vpiTchkSetupHold::vpi_handle(int code)
 
 void __vpiTchkSetupHold::vpi_get_delays(p_vpi_delay delays)
 {
-      if (!delays || delays->no_of_delays != 2 || !delays->da) return;
-      vvp_time64_t values[2] = {fun_->setup_limit_, fun_->hold_limit_};
-      for (unsigned idx = 0; idx < 2; idx += 1) {
-            delays->da[idx].type = delays->time_type;
-            if (delays->time_type == vpiScaledRealTime) {
-                  delays->da[idx].real = vpip_time_to_scaled_real(values[idx], scope_);
-                  if (idx == 1 && fun_->negative_hold) delays->da[idx].real *= -1.0;
-            } else if (delays->time_type == vpiSimTime) {
-                  if (idx == 1 && fun_->negative_hold) values[idx] = 0;
-                  delays->da[idx].high = values[idx] >> 32;
-                  delays->da[idx].low = values[idx] & 0xffffffff;
-            }
-      }
+      tchk_window_get_delays(fun_, scope_, delays);
 }
 
 void __vpiTchkSetupHold::vpi_put_delays(p_vpi_delay delays)
 {
-      if (!delays || delays->no_of_delays != 2 || !delays->da ||
-          delays->mtm_flag || delays->append_flag || delays->pulsere_flag) return;
-      vvp_time64_t values[2];
-      bool negative = false;
-      for (unsigned idx = 0; idx < 2; idx += 1) {
-            if (delays->time_type == vpiScaledRealTime) {
-                  double value = delays->da[idx].real;
-                  if (idx == 1 && value < 0) {
-                        negative = true;
-                        value = -value;
-                  }
-                  if (!vpip_tchk_delay_to_ticks(value, scope_, values[idx])) {
-                        vpi_printf("VPI ERROR: invalid SETUPHOLD %s limit\n",
-                                   idx == 0 ? "setup" : "hold");
-                        return;
-                  }
-            } else if (delays->time_type == vpiSimTime) {
-                  values[idx] = ((vvp_time64_t) delays->da[idx].high << 32)
-                              | delays->da[idx].low;
-            } else return;
-      }
-      // Validate both slots before writing either one.
-      if (negative && values[1]) {
-            vvp_time64_t recovered = 0;
-            if (!vpip_tchk_delay_to_ticks(vpip_time_to_scaled_real(values[1], scope_),
-                                          scope_, recovered) || recovered != values[1]) {
-                  vpi_printf("VPI ERROR: negative HOLD cannot be read back exactly\n");
-                  return;
-            }
-      }
-      if (const char*error = fun_->configure(values[0], values[1], negative && values[1] != 0))
-            vpi_printf("VPI ERROR: %s\n", error);
+      tchk_window_put_delays(fun_, scope_, delays, "SETUPHOLD", "setup", "hold");
 }

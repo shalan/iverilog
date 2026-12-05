@@ -1,2 +1,2 @@
-ivltests/setup_hdl_selected_fail.v:7: error: $setup data must be an unselected local scalar signal.
+ivltests/setup_hdl_selected_fail.v:7: error: $setup data select must be an in-range constant bit or part select of D.
 1 error(s) during elaboration.

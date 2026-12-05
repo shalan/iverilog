@@ -632,6 +632,9 @@ bool dll_target::start_design(const Design*des)
       const char*removal_support = query ? query("supports-removal") : nullptr;
       removal_checks_supported_ = removal_support && strcmp(removal_support, "1") == 0;
 
+      const char*skew_support = query ? query("supports-skew") : nullptr;
+      skew_checks_supported_ = skew_support && strcmp(skew_support, "1") == 0;
+
       const char*recrem_support = query ? query("supports-recrem") : nullptr;
       recrem_checks_supported_ = recrem_support && strcmp(recrem_support, "1") == 0;
 
@@ -2780,6 +2783,8 @@ void dll_target::signal(const NetNet*net)
       if (debug_optimizer && obj->array_words > 1000) cerr << "debug: t-dll done with big nexus array" << endl;
 }
 
+std::map<const void*, unsigned> dll_tchk_groups;
+
 void dll_target::width_check(const NetWidth*check)
 {
       if (!width_checks_supported_) {
@@ -2800,6 +2805,7 @@ void dll_target::width_check(const NetWidth*check)
       obj->threshold = check->threshold();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->widths_.push_back(obj);
 }
 
@@ -2822,6 +2828,7 @@ void dll_target::period_check(const NetPeriod*check)
       obj->limit = check->limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->periods_.push_back(obj);
 }
 
@@ -2850,6 +2857,7 @@ void dll_target::setup_check(const NetSetup*check)
       obj->limit = check->limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->setups_.push_back(obj);
 }
 
@@ -2878,6 +2886,7 @@ void dll_target::hold_check(const NetHold*check)
       obj->limit = check->limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->holds_.push_back(obj);
 }
 
@@ -2906,6 +2915,7 @@ void dll_target::recovery_check(const NetRecovery*check)
       obj->limit = check->limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->recoveries_.push_back(obj);
 }
 
@@ -2934,7 +2944,41 @@ void dll_target::removal_check(const NetRemoval*check)
       obj->limit = check->limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->removals_.push_back(obj);
+}
+
+void dll_target::skew_check(const NetSkewCheck*check)
+{
+      if (!skew_checks_supported_) {
+            cerr << check->get_fileline()
+                 << ": warning: target does not support $skew, $timeskew,"
+                 << " $fullskew or $nochange; check ignored." << endl;
+            return;
+      }
+
+      ivl_skew_t obj = new ivl_skew_s;
+      obj->scope = find_scope(des_, check->scope());
+      obj->kind = check->kind();
+      obj->reference = find_signal(des_, check->reference());
+      obj->data = find_signal(des_, check->data());
+      obj->notifier = check->notifier() ? find_signal(des_, check->notifier()) : nullptr;
+      obj->reference_condition = check->reference_condition()
+            ? find_signal(des_, check->reference_condition()) : nullptr;
+      obj->data_condition = check->data_condition()
+            ? find_signal(des_, check->data_condition()) : nullptr;
+      obj->reference_condition_kind = check->reference_condition_kind();
+      obj->data_condition_kind = check->data_condition_kind();
+      obj->reference_edge = check->reference_edge();
+      obj->data_edge = check->data_edge();
+      obj->limit = check->limit();
+      obj->limit2 = check->limit2();
+      obj->event_based = check->event_based();
+      obj->remain_active = check->remain_active();
+      obj->file = check->get_file();
+      obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
+      obj->scope->skews_.push_back(obj);
 }
 
 void dll_target::recrem_check(const NetRecRem*check)
@@ -2947,6 +2991,14 @@ void dll_target::recrem_check(const NetRecRem*check)
       }
 
       ivl_recrem_t obj = new ivl_recrem_s;
+      obj->delayed_reference = check->delayed_reference ? find_signal(des_, check->delayed_reference) : nullptr;
+      obj->delayed_data = check->delayed_data ? find_signal(des_, check->delayed_data) : nullptr;
+      obj->timestamp_condition = check->timestamp_condition()
+            ? find_signal(des_, check->timestamp_condition()) : nullptr;
+      obj->timecheck_condition = check->timecheck_condition()
+            ? find_signal(des_, check->timecheck_condition()) : nullptr;
+      obj->timestamp_condition_kind = check->timestamp_condition_kind();
+      obj->timecheck_condition_kind = check->timecheck_condition_kind();
       obj->scope = find_scope(des_, check->scope());
       obj->reference = find_signal(des_, check->reference());
       obj->data = find_signal(des_, check->data());
@@ -2963,6 +3015,7 @@ void dll_target::recrem_check(const NetRecRem*check)
       obj->removal_limit = check->removal_limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->recrems_.push_back(obj);
 }
 
@@ -2978,6 +3031,12 @@ void dll_target::setuphold_check(const NetSetupHold*check)
       ivl_setuphold_t obj = new ivl_setuphold_s;
       obj->delayed_reference = check->delayed_reference ? find_signal(des_, check->delayed_reference) : nullptr;
       obj->delayed_data = check->delayed_data ? find_signal(des_, check->delayed_data) : nullptr;
+      obj->timestamp_condition = check->timestamp_condition()
+            ? find_signal(des_, check->timestamp_condition()) : nullptr;
+      obj->timecheck_condition = check->timecheck_condition()
+            ? find_signal(des_, check->timecheck_condition()) : nullptr;
+      obj->timestamp_condition_kind = check->timestamp_condition_kind();
+      obj->timecheck_condition_kind = check->timecheck_condition_kind();
       obj->scope = find_scope(des_, check->scope());
       obj->reference = find_signal(des_, check->reference());
       obj->data = find_signal(des_, check->data());
@@ -2994,6 +3053,7 @@ void dll_target::setuphold_check(const NetSetupHold*check)
       obj->hold_limit = check->hold_limit();
       obj->file = check->get_file();
       obj->lineno = check->get_lineno();
+      if (check->tchk_group) dll_tchk_groups[obj] = check->tchk_group;
       obj->scope->setupholds_.push_back(obj);
 }
 

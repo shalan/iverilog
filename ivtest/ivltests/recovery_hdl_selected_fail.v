@@ -4,5 +4,5 @@
 module rr_nested(R,C);input R,C;endmodule
 module tb(R,C);
  input [1:0] R;input C;reg n;
- specify $recovery(posedge R[0],posedge C,10,n);endspecify
+ specify $recovery(posedge R[2],posedge C,10,n);endspecify
 endmodule

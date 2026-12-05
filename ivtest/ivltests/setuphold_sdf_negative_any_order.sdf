@@ -1,0 +1,14 @@
+(DELAYFILE
+ (SDFVERSION "3.0")
+ (TIMESCALE 1ns)
+ (CELL (CELLTYPE "ff") (INSTANCE)
+  (TIMINGCHECK
+   (RECOVERY (posedge RESET_B) (posedge CLK) (-2:-2:-2))
+   (REMOVAL (posedge RESET_B) (posedge CLK) (4:4:4))
+   (HOLD (posedge D) (posedge CLK) (-2:-2:-2))
+   (HOLD (negedge D) (posedge CLK) (-2:-2:-2))
+   (SETUP (posedge D) (posedge CLK) (5:5:5))
+   (SETUP (negedge D) (posedge CLK) (5:5:5))
+  )
+ )
+)

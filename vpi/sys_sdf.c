@@ -19,6 +19,7 @@
 
 # include  "sys_priv.h"
 # include  "sdf_priv.h"
+# include  <ctype.h>
 # include  <math.h>
 # include  <stdlib.h>
 # include  <string.h>
@@ -115,6 +116,88 @@ static bool interconnect_increment_fits(double value, vpiHandle scope)
 }
 static char* sdf_fname = NULL;
 
+/* Only module paths have pulse limits that an SDF file can set. */
+static void sdf_warn_pulse_limits(const struct sdf_delval_list_s*list,
+                                  const int sdf_lineno)
+{
+      for (int idx = 0; idx < list->count && idx < 12; idx += 1) {
+	    if (!list->reject[idx].defined && !list->error[idx].defined) continue;
+	    vpi_printf("SDF WARNING: %s:%d: Pulse rejection limits ignored\n",
+	               sdf_fname, sdf_lineno);
+	    return;
+      }
+}
+
+/* Entries that were read and skipped because their construct is not
+   supported. They are listed with -sdf-warn and always counted. */
+static unsigned sdf_unsupported_count;
+
+void sdf_unsupported(const char*what, const int sdf_lineno)
+{
+      sdf_unsupported_count += 1;
+      if (sdf_flag_warning)
+	    vpi_printf("SDF WARNING: %s:%d: %s is not supported; entry ignored.\n",
+	               sdf_fname, sdf_lineno, what);
+}
+
+/* The unconditional absolute IOPATH entries of the cell entry being read.
+   A second entry for the same pins replaces the first on every path
+   between them, which is seldom what the file means: OpenSTA writes one
+   entry per timing arc, and without sdf_cond in the liberty the two arcs
+   of an XOR come out as two plain IOPATH entries. Such entries are listed
+   with -sdf-warn and always counted. */
+static char**sdf_cell_iopaths;
+static size_t sdf_cell_iopath_count, sdf_cell_iopath_capacity;
+static unsigned sdf_repeated_iopath_count;
+
+static void sdf_cell_iopaths_clear(void)
+{
+      for (size_t idx = 0; idx < sdf_cell_iopath_count; idx += 1)
+	    free(sdf_cell_iopaths[idx]);
+      sdf_cell_iopath_count = 0;
+}
+
+static void sdf_note_iopath(int vpi_edge, const char*src, const char*dst,
+                            const int sdf_lineno)
+{
+      size_t len = strlen(src) + strlen(dst) + 16;
+      char*name = malloc(len);
+      snprintf(name, len, "%d %s %s", vpi_edge, src, dst);
+      for (size_t idx = 0; idx < sdf_cell_iopath_count; idx += 1) {
+	    if (strcmp(sdf_cell_iopaths[idx], name) != 0) continue;
+	    free(name);
+	    sdf_repeated_iopath_count += 1;
+	    if (sdf_flag_warning)
+		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s -> %s is given again "
+		             "for the same cell; this entry replaces the earlier "
+		             "one on every path between the two pins.\n",
+		             sdf_fname, sdf_lineno, src, dst);
+	    return;
+      }
+      if (sdf_cell_iopath_count == sdf_cell_iopath_capacity) {
+	    sdf_cell_iopath_capacity = sdf_cell_iopath_capacity
+	                             ? 2 * sdf_cell_iopath_capacity : 16;
+	    sdf_cell_iopaths = realloc(sdf_cell_iopaths,
+	                               sdf_cell_iopath_capacity * sizeof(char*));
+      }
+      sdf_cell_iopaths[sdf_cell_iopath_count++] = name;
+}
+
+/* A delay list has one value, or one per transition for 2, 3, 6 or 12
+   transitions (IEEE 1497-2001 5.3). */
+static bool sdf_delval_count_ok(const struct sdf_delval_list_s*list,
+                                const char*what, const int sdf_lineno)
+{
+      switch (list->count) {
+	  case 1: case 2: case 3: case 6: case 12:
+	    return true;
+      }
+      vpi_printf("SDF ERROR: %s:%d: %s has %d delay values; it can have 1, 2, "
+                 "3, 6 or 12. Entry skipped.\n", sdf_fname, sdf_lineno, what,
+                 list->count);
+      return false;
+}
+
 /* Hierarchy separators have been normalized to dots by the parser. Split
    before decoding escapes so a literal dot remains part of its local name.
    The lexer guarantees that a backslash is followed by a character. */
@@ -166,6 +249,7 @@ void sdf_warn_file_line(const int sdf_lineno)
 
 void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf_lineno)
 {
+      sdf_cell_iopaths_clear();
       sdf_cur_cell_type_matches = 0;
       wildcard_instance = cellinst == NULL;
       wildcard_count = 0;
@@ -322,6 +406,9 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
 {
       struct sdf_delval_list_s expanded;
       bool any_defined = true;
+      double port_delay[12];
+      bool has_port_delay = false;
+      bool below_port_delay = false;
       if (increment) {
             any_defined = false;
             expand_interconnect_increment(delval_list, &expanded);
@@ -341,6 +428,31 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
       if (!port1_handle || !port2_handle) {
 	    vpi_printf("SDF ERROR: %s:%d: Could not find handles for both ports!\n", sdf_fname, sdf_lineno);
 	    return;
+      }
+
+	// The load can have a delay of its own from a PORT entry, which is
+	// in series with this path. An absolute INTERCONNECT value is the
+	// whole delay from this source, so the path gets what the port
+	// delay does not already provide.
+      if (!increment && !port2.has_index) {
+	    s_vpi_delay delays;
+	    struct t_vpi_time delay_vals[12];
+	    memset(delay_vals, 0, sizeof delay_vals);
+	    delays.da = delay_vals;
+	    delays.no_of_delays = 12;
+	    delays.time_type = vpiScaledRealTime;
+	    delays.mtm_flag = 0;
+	    delays.append_flag = 0;
+	    delays.pulsere_flag = 0;
+	    vpi_get_delays(port2_handle, &delays);
+	    for (int idx = 0; idx < 12; idx += 1) {
+		  port_delay[idx] = delay_vals[idx].real;
+		  if (port_delay[idx] != 0.0) has_port_delay = true;
+	    }
+	    if (has_port_delay) {
+		  expand_interconnect_increment(delval_list, &expanded);
+		  delval_list = &expanded;
+	    }
       }
 
 	// Check whether we have a single bit of a port for port1
@@ -422,6 +534,18 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
 			      double val = delval_list->val[idx].value * sdf_delay_scale(delay_scope);
 			      // Accumulate before validation: SDF performs read/modify/write.
 			      if (increment) val += delay_vals[idx].real;
+			      if (has_port_delay) {
+				    val -= port_delay[idx];
+				    if (val < 0.0) {
+					  if (sdf_flag_warning && !below_port_delay)
+						vpi_printf("SDF WARNING: %s:%d: INTERCONNECT delay is "
+						           "less than the PORT delay of its load; "
+						           "the PORT delay is used.\n",
+						           sdf_fname, sdf_lineno);
+					  below_port_delay = true;
+					  val = 0.0;
+				    }
+			      }
 			      if (sdf_flag_inform) vpi_printf("SDF INFO: %s:%d: Putting delay: %f for index %d\n",
 			                                      sdf_fname, sdf_lineno, val, idx);
 			      delay_vals[idx].real = val;
@@ -454,8 +578,318 @@ void sdf_interconnect_delays(struct interconnect_port_s port1, struct interconne
                              bool increment,
                              const int sdf_lineno)
 {
+      if (!sdf_delval_count_ok(delval_list, "INTERCONNECT", sdf_lineno)) return;
+      sdf_warn_pulse_limits(delval_list, sdf_lineno);
       for (size_t idx = 0; select_record_target(idx); idx += 1)
             sdf_interconnect_delays_cell(port1, port2, delval_list, increment, sdf_lineno);
+}
+
+/* Write one delay list to one module path of the current cell, as IOPATH and
+ * DEVICE do. The list replaces the delays, or adds to them inside an
+ * INCREMENT block. An empty value () keeps what the path has.
+ *
+ * A value written as (delay r-limit e-limit) also sets the pulse limits of
+ * its transitions. Limits that the entry does not give are passed as NaN,
+ * which keeps them: explicit limits stay as they are, and default limits go
+ * on following the delay. */
+static void sdf_put_path_delays(vpiHandle path,
+                                const struct sdf_delval_list_s*list)
+{
+      const bool increment = sdf_increment;
+      const double scale = sdf_delay_scale(sdf_cur_cell);
+      struct sdf_delval_list_s val, rej, err;
+      bool has_value = false, has_limit = false;
+      s_vpi_delay delays;
+      struct t_vpi_time da[36];
+
+      val = *list;
+      rej.count = err.count = list->count;
+      for (int idx = 0; idx < list->count; idx += 1) {
+	    rej.val[idx] = list->reject[idx];
+	    err.val[idx] = list->error[idx];
+	    has_value = has_value || list->val[idx].defined;
+	    has_limit = has_limit || list->reject[idx].defined
+	                          || list->error[idx].defined;
+      }
+      if (!has_value && !has_limit) return;
+
+	/* An increment is added to each of the twelve transition delays. */
+      if (increment) {
+	    struct sdf_delval_list_s tmp;
+	    expand_interconnect_increment(list, &tmp);
+	    val = tmp;
+	    expand_interconnect_increment(&rej, &tmp);
+	    rej = tmp;
+	    expand_interconnect_increment(&err, &tmp);
+	    err = tmp;
+      }
+
+      const int step = has_limit ? 3 : 1;
+      memset(da, 0, sizeof da);
+      delays.da = da;
+      delays.no_of_delays = val.count;
+      delays.time_type = vpiScaledRealTime;
+      delays.mtm_flag = 0;
+      delays.append_flag = 0;
+      delays.pulsere_flag = has_limit;
+      vpi_get_delays(path, &delays);
+
+      for (int idx = 0; idx < val.count; idx += 1) {
+	    struct t_vpi_time*cur = da + step*idx;
+	    const struct sdf_delay_s*part[3] = {&val.val[idx], &rej.val[idx],
+	                                        &err.val[idx]};
+	    for (int which = 0; which < step; which += 1) {
+		  cur[which].type = vpiScaledRealTime;
+		  if (part[which]->defined) {
+			double value = part[which]->value * scale;
+			if (increment) value += cur[which].real;
+			cur[which].real = value;
+		  } else if (which > 0) {
+			cur[which].real = NAN;
+		  }
+	    }
+      }
+
+      /* A short replacement can regenerate X/Z delays even when
+	 its rise/fall values are unchanged. */
+      vpi_put_delays(path, &delays);
+}
+
+/* DEVICE annotates every module path that ends at the named output, or
+ * every module path of the cell when no output is named (IEEE 1364-2005
+ * Table 16-1). A cell without module paths would need the delay on the
+ * primitives that drive its outputs, which is not supported. */
+static void sdf_device_delays_cell(const char*port,
+                                   const struct sdf_delval_list_s*delval_list,
+                                   const int sdf_lineno)
+{
+      vpiHandle iter, path;
+      int match_count = 0;
+
+      if (sdf_cur_cell == 0) return;
+
+      iter = vpi_iterate(vpiModPath, sdf_cur_cell);
+      if (iter) while ( (path = vpi_scan(iter)) ) {
+	    vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
+	    if (port && strcmp(port, vpi_get_str(vpiName, path_out)) != 0)
+		  continue;
+	    sdf_put_path_delays(path, delval_list);
+	    match_count += 1;
+      }
+
+      if (match_count == 0) {
+	    vpi_printf("SDF ERROR: %s:%d: Unable to match DEVICE %s%sin %s: "
+	               "no module path to annotate.\n", sdf_fname, sdf_lineno,
+	               port ? port : "", port ? " " : "",
+	               vpi_get_str(vpiFullName, sdf_cur_cell));
+      }
+}
+
+void sdf_device_delays(const char*port,
+                       const struct sdf_delval_list_s*delval_list,
+                       const int sdf_lineno)
+{
+      if (!sdf_delval_count_ok(delval_list, "DEVICE", sdf_lineno)) return;
+      for (size_t idx = 0; select_record_target(idx); idx += 1)
+	    sdf_device_delays_cell(port, delval_list, sdf_lineno);
+}
+
+/* PORT is the delay of an input port from every source that drives it. VVP
+ * keeps it as one delay in the port itself. An absolute value replaces
+ * what any earlier INTERCONNECT entry gave the paths that end at the port,
+ * so those are cleared; an increment adds to all of them, which the delay
+ * in the port does on its own. */
+static void sdf_port_delays_cell(struct interconnect_port_s port,
+                                 const struct sdf_delval_list_s*delval_list,
+                                 bool increment, const int sdf_lineno)
+{
+      struct sdf_delval_list_s expanded;
+      bool any_defined = false;
+      s_vpi_delay delays;
+      struct t_vpi_time delay_vals[12];
+
+      if (sdf_cur_cell == 0) return;
+
+      char*name = strdup(port.name);
+      vpiHandle handle = get_port_handle(name, sdf_lineno);
+      free(name);
+      if (!handle) {
+	    vpi_printf("SDF ERROR: %s:%d: Unable to find port %s for PORT in %s\n",
+	               sdf_fname, sdf_lineno, port.name,
+	               vpi_get_str(vpiFullName, sdf_cur_cell));
+	    return;
+      }
+      if (port.has_index || vpi_get(vpiSize, handle) != 1
+          || vpi_get(vpiDirection, handle) != vpiInput) {
+	    vpi_printf("SDF WARNING: %s:%d: PORT is supported only on a scalar "
+	               "input port; %s in %s is not annotated.\n",
+	               sdf_fname, sdf_lineno, port.name,
+	               vpi_get_str(vpiFullName, sdf_cur_cell));
+	    return;
+      }
+
+      if (increment) {
+	    expand_interconnect_increment(delval_list, &expanded);
+	    delval_list = &expanded;
+      }
+      for (int idx = 0; idx < delval_list->count; idx += 1)
+	    any_defined = any_defined || delval_list->val[idx].defined;
+      if (!any_defined) return;
+
+      const double scale = sdf_delay_scale(vpi_handle(vpiScope, handle));
+      memset(delay_vals, 0, sizeof delay_vals);
+      delays.da = delay_vals;
+      delays.no_of_delays = delval_list->count;
+      delays.time_type = vpiScaledRealTime;
+      delays.mtm_flag = 0;
+      delays.append_flag = 0;
+      delays.pulsere_flag = 0;
+      vpi_get_delays(handle, &delays);
+      for (int idx = 0; idx < delval_list->count; idx += 1) {
+	    delay_vals[idx].type = vpiScaledRealTime;
+	    if (!delval_list->val[idx].defined) continue;
+	    double val = delval_list->val[idx].value * scale;
+	    if (increment) val += delay_vals[idx].real;
+	    delay_vals[idx].real = val;
+      }
+      vpi_put_delays(handle, &delays);
+      if (sdf_flag_inform)
+	    vpi_printf("SDF INFO: %s:%d: PORT %s annotated\n",
+	               sdf_fname, sdf_lineno, port.name);
+
+      if (increment) return;
+      vpiHandle paths = vpi_iterate(vpiInterModPath, handle);
+      vpiHandle path;
+      while (paths && (path = vpi_scan(paths))) {
+	    struct t_vpi_time zero;
+	    memset(&zero, 0, sizeof zero);
+	    zero.type = vpiScaledRealTime;
+	    delays.da = &zero;
+	    delays.no_of_delays = 1;
+	    vpi_put_delays(path, &delays);
+      }
+}
+
+void sdf_port_delays(struct interconnect_port_s port,
+                     const struct sdf_delval_list_s*delval_list,
+                     bool increment, const int sdf_lineno)
+{
+      if (!sdf_delval_count_ok(delval_list, "PORT", sdf_lineno)) return;
+      sdf_warn_pulse_limits(delval_list, sdf_lineno);
+      for (size_t idx = 0; select_record_target(idx); idx += 1)
+	    sdf_port_delays_cell(port, delval_list, increment, sdf_lineno);
+}
+
+/* PATHPULSE gives the pulse limits of a module path in time units and
+ * PATHPULSEPERCENT as a percentage of each transition delay. Neither
+ * changes a delay. The limits stay until another entry replaces them.
+ *
+ * A percentage is of the delays the path ends up with, and an SDF file
+ * normally lists it ahead of the IOPATH entries of the same cell, so the
+ * percentages are applied once the whole file has been read. */
+struct sdf_pathpulse_s {
+      struct sdf_pathpulse_s*next;
+      vpiHandle cell;
+      char*src;
+      char*dst;
+      struct sdf_delay_s reject;
+      struct sdf_delay_s error;
+      int lineno;
+};
+static struct sdf_pathpulse_s*pathpulse_percent_head, **pathpulse_percent_tail;
+
+static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
+                               const char*src, const char*dst,
+                               struct sdf_delay_s reject,
+                               struct sdf_delay_s error, const int sdf_lineno)
+{
+      vpiHandle iter, path;
+      int match_count = 0;
+      const double scale = percent ? 0.01 : sdf_delay_scale(cell);
+
+      iter = vpi_iterate(vpiModPath, cell);
+      if (iter) while ( (path = vpi_scan(iter)) ) {
+	    s_vpi_delay delays;
+	    struct t_vpi_time da[36];
+
+	    if (src) {
+		  vpiHandle path_in = vpi_handle(vpiExpr, vpi_handle(vpiModPathIn, path));
+		  vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
+		  if (strcmp(src, vpi_get_str(vpiName, path_in)) != 0) continue;
+		  if (strcmp(dst, vpi_get_str(vpiName, path_out)) != 0) continue;
+	    }
+
+	    memset(da, 0, sizeof da);
+	    delays.da = da;
+	    delays.no_of_delays = 12;
+	    delays.time_type = vpiScaledRealTime;
+	    delays.mtm_flag = 0;
+	    delays.append_flag = 0;
+	    delays.pulsere_flag = 1;
+	    vpi_get_delays(path, &delays);
+	    for (int idx = 0; idx < 12; idx += 1) {
+		  const double base = percent ? da[3*idx].real : 1.0;
+		  da[3*idx+1].real = reject.defined ? reject.value * scale * base : NAN;
+		  da[3*idx+2].real = error.defined ? error.value * scale * base : NAN;
+	    }
+	    vpi_put_delays(path, &delays);
+	    match_count += 1;
+      }
+
+      if (match_count == 0) {
+	    vpi_printf("SDF ERROR: %s:%d: Unable to match %s %s%s%s%sin %s\n",
+	               sdf_fname, sdf_lineno,
+	               percent ? "PATHPULSEPERCENT" : "PATHPULSE",
+	               src ? src : "", src ? " -> " : "", src ? dst : "",
+	               src ? " " : "", vpi_get_str(vpiFullName, cell));
+      }
+}
+
+void sdf_pathpulse(bool percent, const char*src, const char*dst,
+                   struct sdf_delay_s reject, struct sdf_delay_s error,
+                   const int sdf_lineno)
+{
+	/* A single limit is both the reject and the error limit. */
+      if (!error.defined) error = reject;
+      if (!reject.defined && !error.defined) return;
+      if ((reject.defined && (!isfinite(reject.value) || reject.value < 0.0)) ||
+          (error.defined && (!isfinite(error.value) || error.value < 0.0))) {
+	    vpi_printf("SDF ERROR: %s:%d: invalid pulse limit\n",
+	               sdf_fname, sdf_lineno);
+	    return;
+      }
+
+      for (size_t idx = 0; select_record_target(idx); idx += 1) {
+	    if (sdf_cur_cell == 0) continue;
+	    if (!percent) {
+		  sdf_pathpulse_cell(sdf_cur_cell, false, src, dst, reject,
+		                     error, sdf_lineno);
+		  continue;
+	    }
+	    struct sdf_pathpulse_s*cur = calloc(1, sizeof *cur);
+	    cur->cell = sdf_cur_cell;
+	    cur->src = src ? strdup(src) : 0;
+	    cur->dst = dst ? strdup(dst) : 0;
+	    cur->reject = reject;
+	    cur->error = error;
+	    cur->lineno = sdf_lineno;
+	    if (!pathpulse_percent_head) pathpulse_percent_tail = &pathpulse_percent_head;
+	    *pathpulse_percent_tail = cur;
+	    pathpulse_percent_tail = &cur->next;
+      }
+}
+
+static void sdf_apply_pathpulse_percent(void)
+{
+      while (pathpulse_percent_head) {
+	    struct sdf_pathpulse_s*cur = pathpulse_percent_head;
+	    pathpulse_percent_head = cur->next;
+	    sdf_pathpulse_cell(cur->cell, true, cur->src, cur->dst, cur->reject,
+	                       cur->error, cur->lineno);
+	    free(cur->src);
+	    free(cur->dst);
+	    free(cur);
+      }
 }
 
 static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edge, const char*src, const char*dst,
@@ -474,11 +908,6 @@ static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edg
 	   for the modpath that uses the same ports as the ports that
 	   the parser has found. */
       if (iter) while ( (path = vpi_scan(iter)) ) {
-	    s_vpi_delay delays;
-	    struct t_vpi_time delay_vals[12];
-	    bool has_value = false;
-	    int idx;
-
 	    vpiHandle path_t_in = vpi_handle(vpiModPathIn,path);
 	    vpiHandle path_t_out = vpi_handle(vpiModPathOut,path);
 
@@ -514,26 +943,7 @@ static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edg
             }
 
 	      /* Ah, this must be a match! */
-	    delays.da = delay_vals;
-	    delays.no_of_delays = delval_list->count;
-	    delays.time_type = vpiScaledRealTime;
-	    delays.mtm_flag = 0;
-	    delays.append_flag = 0;
-	    delays.pulsere_flag = 0;
-	    vpi_get_delays(path, &delays);
-
-	    for (idx = 0 ; idx < delval_list->count ; idx += 1) {
-		  delay_vals[idx].type = vpiScaledRealTime;
-		  if (delval_list->val[idx].defined) {
-			has_value = true;
-			delay_vals[idx].real = delval_list->val[idx].value
-			                       * sdf_delay_scale(sdf_cur_cell);
-		  }
-	    }
-
-	    /* A short replacement can regenerate X/Z delays even when
-	       its rise/fall values are unchanged. */
-	    if (has_value) vpi_put_delays(path, &delays);
+	    sdf_put_path_delays(path, delval_list);
 	    match_count += 1;
       }
 
@@ -549,11 +959,9 @@ void sdf_cond_iopath_delays(const char*key, bool ifnone, int vpi_edge, const cha
                        const struct sdf_delval_list_s*delval_list,
                        const int sdf_lineno)
 {
-      if (wildcard_instance && sdf_increment) {
-            vpi_printf("SDF WARNING: %s:%d: INCREMENT IOPATH is not supported for a wildcard instance.\n",
-                       sdf_fname, sdf_lineno);
-            return;
-      }
+      if (!sdf_delval_count_ok(delval_list, "IOPATH", sdf_lineno)) return;
+      if (!key && !ifnone && !sdf_increment)
+            sdf_note_iopath(vpi_edge, src, dst, sdf_lineno);
       for (size_t idx = 0; select_record_target(idx); idx += 1)
             sdf_cond_iopath_delays_cell(key, ifnone, vpi_edge, src, dst, delval_list, sdf_lineno);
 }
@@ -698,6 +1106,22 @@ static int sdf_tchk_condition_matches(vpiHandle term,
       return name && !strcmp(condition.name, name);
 }
 
+/* An SDF port matches the terminal of that name. The single-bit checks made
+ * from a vector terminal have terminals named "d[3]"; a port without an
+ * index matches every bit of such a terminal. */
+static int sdf_tchk_port_name_matches(const char*port, const char*terminal)
+{
+      size_t len = strlen(port);
+      if (!terminal || strncmp(port, terminal, len) != 0) return 0;
+      if (terminal[len] == 0) return 1;
+      if (terminal[len] != '[' || strchr(port, '[')) return 0;
+      const char*cp = terminal + len + 1;
+      if (*cp == '-') cp += 1;
+      if (!isdigit((unsigned char)*cp)) return 0;
+      while (isdigit((unsigned char)*cp)) cp += 1;
+      return cp[0] == ']' && cp[1] == 0;
+}
+
 static int sdf_tchk_terminal_matches(vpiHandle check, int role,
                                     struct sdf_tchk_port_s event)
 {
@@ -706,7 +1130,8 @@ static int sdf_tchk_terminal_matches(vpiHandle check, int role,
       if (!term || (port.vpi_edge != vpiNoEdge &&
                     vpi_get(vpiEdge, term) != port.vpi_edge)) return 0;
       vpiHandle signal = vpi_handle(vpiExpr, term);
-      return signal && !strcmp(port.string_val, vpi_get_str(vpiName, signal)) &&
+      return signal &&
+            sdf_tchk_port_name_matches(port.string_val, vpi_get_str(vpiName, signal)) &&
             sdf_tchk_condition_matches(term, event.condition);
 }
 
@@ -773,6 +1198,93 @@ static void sdf_single_limit(int check_type, const char* check_name,
             sdf_single_limit_cell(check_type, check_name, event, limit, lineno);
 }
 
+/* (SKEW ref data v) sets the limit of $skew and $timeskew checks,
+ * (BIDIRECTSKEW ref data v1 v2) the two limits of $fullskew, and
+ * (NOCHANGE ref data v1 v2) the start and end edge offsets of $nochange,
+ * which may be negative. A value the entry leaves empty keeps the limit of
+ * the check. */
+static void sdf_skew_limits_cell(int check_type, const char* check_name,
+                                 struct sdf_tchk_port_s reference,
+                                 struct sdf_tchk_port_s data,
+                                 struct sdf_delay_s first, struct sdf_delay_s second,
+                                 int lineno)
+{
+      if (!reference.port.string_val || !data.port.string_val ||
+          reference.condition.kind == SDF_TCHK_COND_UNSUPPORTED ||
+          data.condition.kind == SDF_TCHK_COND_UNSUPPORTED) {
+            vpi_printf("SDF WARNING: %s:%d: Unsupported event form for %s. Skipping this entry.\n",
+                       sdf_fname, lineno, check_name);
+            return;
+      }
+      if (!sdf_cur_cell) return;
+      vpiHandle checks = vpi_iterate(vpiTchk, sdf_cur_cell);
+      vpiHandle check;
+      unsigned matches = 0;
+      int invalid_reported = 0;
+      while (checks && (check = vpi_scan(checks))) {
+            int type = vpi_get(vpiTchkType, check);
+            if (type != check_type && !(check_type == vpiSkew && type == vpiTimeskew))
+                  continue;
+            if (!sdf_tchk_terminal_matches(check, vpiTchkRefTerm, reference) ||
+                !sdf_tchk_terminal_matches(check, vpiTchkDataTerm, data)) continue;
+            matches += 1;
+            vpiHandle scope = vpi_handle(vpiScope, check);
+            double scale = sdf_delay_scale(scope);
+            int count = check_type == vpiSkew ? 1 : 2;
+            s_vpi_time values[2];
+            s_vpi_delay delays;
+            memset(values, 0, sizeof values);
+            memset(&delays, 0, sizeof delays);
+            delays.da = values;
+            delays.no_of_delays = count;
+            delays.time_type = vpiScaledRealTime;
+            vpi_get_delays(check, &delays);
+            if (first.defined) values[0].real = first.value * scale;
+            if (count == 2 && second.defined) values[1].real = second.value * scale;
+            int valid = 1;
+            for (int idx = 0; idx < count; idx += 1) {
+                  double value = values[idx].real;
+                  if (check_type == vpiNoChange) value = fabs(value);
+                  if (!sdf_tchk_limit_valid(value, scope)) valid = 0;
+            }
+            if (!valid) {
+                  /* One entry can match several checks (each bit of a
+                   * vector terminal, $skew and $timeskew): report once. */
+                  if (!invalid_reported)
+                        vpi_printf("SDF ERROR: %s:%d: invalid %s value for %s %s in %s; "
+                                   "the limit is not changed.\n",
+                                   sdf_fname, lineno, check_name,
+                                   reference.port.string_val, data.port.string_val,
+                                   vpi_get_str(vpiFullName, sdf_cur_cell));
+                  invalid_reported = 1;
+                  continue;
+            }
+            vpi_put_delays(check, &delays);
+            if (sdf_flag_inform)
+                  vpi_printf("SDF INFO: %s:%d: %s %s %s values %g %g\n",
+                             sdf_fname, lineno, check_name,
+                             reference.port.string_val, data.port.string_val,
+                             values[0].real, count == 2 ? values[1].real : 0.0);
+      }
+      if (!matches)
+            vpi_printf("SDF ERROR: %s:%d: Unable to match %s %s%s %s%s in %s\n",
+                       sdf_fname, lineno, check_name,
+                       edge_str(reference.port.vpi_edge), reference.port.string_val,
+                       edge_str(data.port.vpi_edge), data.port.string_val,
+                       vpi_get_str(vpiFullName, sdf_cur_cell));
+}
+
+void sdf_skew_limits(int check_type, struct sdf_tchk_port_s reference,
+                     struct sdf_tchk_port_s data,
+                     struct sdf_delay_s first, struct sdf_delay_s second, int lineno)
+{
+      const char* check_name = check_type == vpiSkew ? "SKEW"
+                             : check_type == vpiFullskew ? "BIDIRECTSKEW" : "NOCHANGE";
+      for (size_t idx = 0; select_record_target(idx); idx += 1)
+            sdf_skew_limits_cell(check_type, check_name, reference, data,
+                                 first, second, lineno);
+}
+
 void sdf_width_limits(struct sdf_tchk_port_s reference,
                       struct sdf_delay_s limit, int lineno)
 {
@@ -785,54 +1297,65 @@ void sdf_period_limits(struct sdf_tchk_port_s reference,
       sdf_single_limit(vpiPeriod, "PERIOD", reference, limit, lineno);
 }
 
-/* Convert an already validated limit using the same local rounding and
- * integer global scaling as vpi_put_delays. Keeping omitted slots in simulation
- * ticks avoids a lossy round trip through double precision. */
-static void sdf_tchk_limit_time(double value, vpiHandle scope, p_vpi_time time)
-{
-      int precision = vpi_get(vpiTimePrecision, scope);
-      int local_shift = vpi_get(vpiTimeUnit, scope) - precision;
-      int global_shift = precision - vpi_get(vpiTimePrecision, 0);
-      PLI_UINT64 ticks = (PLI_UINT64)(value * pow(10.0, local_shift) + 0.5);
-      for (int idx = 0; idx < global_shift; idx += 1) ticks *= 10;
-      time->type = vpiSimTime;
-      time->high = ticks >> 32;
-      time->low = ticks & 0xffffffff;
-}
-
-/* A single entry can match both standalone and combined checks. Report
- * each negative component once per target kind in this instance. */
+/* A single entry can match both standalone and combined checks. Report a
+ * negative standalone component once per instance. */
 struct sdf_negative_reports {
       bool standalone[2];
-      bool combined[2];
 };
 
-static void sdf_report_negative_limits(int target, vpiHandle scope, int lineno,
-                                       double first, double second,
-                                       struct sdf_negative_reports *reported,
-                                       bool pair_unchanged)
+/* Write the limits of one matched check. The values use the SDF timescale;
+ * first/second are (SETUP, HOLD) or (RECOVERY, REMOVAL).
+ *
+ * A combined $setuphold or $recrem takes both values as signed scaled reals.
+ * A slot the record omits is passed as NaN, which keeps that limit of the
+ * object exactly. Negative limits are legal there: VVP delays the terminals
+ * of the checks that share them once the whole file has been read, so the
+ * order of the entries and the time of the $sdf_annotate call do not matter.
+ *
+ * A standalone check has no delayed terminals, so a negative limit there is
+ * replaced by zero. */
+static bool sdf_put_two_event_limits(vpiHandle check, int target, vpiHandle scope,
+                                     struct sdf_delay_s first, struct sdf_delay_s second,
+                                     const char*name, int lineno,
+                                     struct sdf_negative_reports *reported)
 {
-      if (first >= 0.0 && second >= 0.0) return;
       bool sh = target == vpiSetupHold || target == vpiSetup || target == vpiHold;
       bool combined = target == vpiSetupHold || target == vpiRecrem;
       unsigned standalone_slot = target == vpiHold || target == vpiRemoval;
       const char *component[] = {sh ? "SETUP" : "RECOVERY", sh ? "HOLD" : "REMOVAL"};
-      const double limit[] = {first, second};
+      double scale = sdf_delay_scale(scope);
+      struct sdf_delay_s limit[2] = {first, second};
+      s_vpi_time values[2];
+      s_vpi_delay delays;
+      memset(values, 0, sizeof values);
+      memset(&delays, 0, sizeof delays);
+      delays.da = values;
+      delays.time_type = vpiScaledRealTime;
+
       for (unsigned slot = 0; slot < 2; ++slot) {
-            if (limit[slot] >= 0.0) continue;
-            if (combined && !reported->combined[slot]) {
-                  vpi_printf("SDF WARNING: %s:%d: sorry: negative %s limit on combined %s in %s is not currently supported; %s.\n",
-                             sdf_fname, lineno, component[slot], sh ? "SETUPHOLD" : "RECREM",
-                             vpi_get_str(vpiFullName, scope),
-                             pair_unchanged ? "effective limit remains zero" : "using zero");
-                  reported->combined[slot] = true;
-            } else if (!combined && slot == standalone_slot && !reported->standalone[slot]) {
-                  vpi_printf("SDF ERROR: %s:%d: negative %s limit on standalone %s in %s; using zero.\n",
-                             sdf_fname, lineno, component[slot], component[slot],
-                             vpi_get_str(vpiFullName, scope));
-                  reported->standalone[slot] = true;
+            if (!combined && slot != standalone_slot) continue;
+            double scaled = limit[slot].defined ? limit[slot].value * scale : NAN;
+            if (!combined && scaled < 0.0) {
+                  if (!reported->standalone[slot]) {
+                        vpi_printf("SDF ERROR: %s:%d: negative %s limit on standalone %s in %s; using zero.\n",
+                                   sdf_fname, lineno, component[slot], component[slot],
+                                   vpi_get_str(vpiFullName, scope));
+                        reported->standalone[slot] = true;
+                  }
+                  scaled = 0.0;
             }
+            if (limit[slot].defined && !sdf_tchk_limit_valid(fabs(scaled), scope)) {
+                  vpi_printf("SDF ERROR: %s:%d: unrepresentable %s limit\n",
+                             sdf_fname, lineno, name);
+                  return false;
+            }
+            unsigned da = combined ? slot : 0;
+            values[da].type = vpiScaledRealTime;
+            values[da].real = scaled;
       }
+      delays.no_of_delays = combined ? 2 : 1;
+      vpi_put_delays(check, &delays);
+      return true;
 }
 
 /* SDF lists asynchronous reference before clock/data for RECOVERY, REMOVAL
@@ -881,37 +1404,10 @@ static void sdf_recovery_removal_values_cell(int check_type, struct sdf_tchk_por
             matches += 1;
             vpiHandle scope = vpi_handle(vpiScope, check);
             double scale = sdf_delay_scale(scope);
-            double scaled_recovery = fmax(0.0, recovery.value) * scale;
-            double scaled_removal = fmax(0.0, removal.value) * scale;
-            // Validate the record before any write, including both supplied
-            // values when the record also addresses a standalone peer.
-            if ((recovery.defined && !sdf_tchk_limit_valid(scaled_recovery, scope)) ||
-                (removal.defined && !sdf_tchk_limit_valid(scaled_removal, scope))) {
-                  vpi_printf("SDF ERROR: %s:%d: unrepresentable %s limit\n",
-                             sdf_fname, lineno, name);
-                  continue;
-            }
-            sdf_report_negative_limits(target, scope, lineno, recovery.value,
-                                       removal.value, &reported, false);
-            s_vpi_time values[2];
-            s_vpi_delay delays;
-            memset(values, 0, sizeof values);
-            memset(&delays, 0, sizeof delays);
-            delays.da = values;
-            delays.no_of_delays = target == vpiRecrem ? 2 : 1;
-            delays.time_type = vpiScaledRealTime;
-            if (target == vpiRecrem) {
-                  delays.time_type = vpiSimTime;
-                  vpi_get_delays(check, &delays);
-                  if (recovery.defined)
-                        sdf_tchk_limit_time(scaled_recovery, scope, &values[0]);
-                  if (removal.defined)
-                        sdf_tchk_limit_time(scaled_removal, scope, &values[1]);
-            } else {
-                  values[0].type = vpiScaledRealTime;
-                  values[0].real = target == vpiRecovery ? scaled_recovery : scaled_removal;
-            }
-            vpi_put_delays(check, &delays);
+            double scaled_recovery = recovery.value * scale;
+            double scaled_removal = removal.value * scale;
+            if (!sdf_put_two_event_limits(check, target, scope, recovery, removal,
+                                          name, lineno, &reported)) continue;
             if (sdf_flag_inform) {
                   if (check_type == vpiRecrem)
                         vpi_printf("SDF INFO: %s:%d: RECREM %s -> %s annotated\n",
@@ -955,95 +1451,6 @@ void sdf_recrem_limits(struct sdf_tchk_port_s reference,
                           struct sdf_delay_s removal, int lineno)
 {
       sdf_recovery_removal_values(vpiRecrem, reference, data, recovery, removal, lineno);
-}
-
-static PLI_UINT64 sdf_ticks(const s_vpi_time *time)
-{
-      return ((PLI_UINT64)time->high << 32) | time->low;
-}
-
-/* Nonnegative pairs preserve an omitted slot in exact simulation ticks.
- * Negative HOLD uses scaled-real VPI; an omitted SETUP must round-trip. */
-static bool sdf_put_setuphold_pair(vpiHandle check, vpiHandle scope,
-                                   struct sdf_delay_s setup, struct sdf_delay_s *hold,
-                                   int lineno, bool *unchanged)
-{
-      s_vpi_time ticks[2] = {{0}};
-      s_vpi_delay delays = {0};
-      delays.da = ticks;
-      delays.no_of_delays = 2;
-      delays.time_type = vpiSimTime;
-      vpi_get_delays(check, &delays);
-      const PLI_UINT64 old_setup = sdf_ticks(&ticks[0]);
-      const PLI_UINT64 old_hold = sdf_ticks(&ticks[1]);
-      s_vpi_time reals[2] = {{0}};
-      /* An integer HOLD of zero can hide an existing signed pair. */
-      if (hold->value < 0 || !old_hold) {
-            delays.time_type = vpiScaledRealTime;
-            delays.da = reals;
-            vpi_get_delays(check, &delays);
-      }
-      const double old_real_hold = reals[1].real;
-      if (setup.defined) sdf_tchk_limit_time(setup.value, scope, &ticks[0]);
-      if (hold->defined) sdf_tchk_limit_time(fabs(hold->value), scope, &ticks[1]);
-      bool negative = hold->defined ? hold->value < 0 : reals[1].real < 0;
-      if (negative && hold->defined && reals[1].real >= 0 &&
-          sdf_ticks(&ticks[1]) && sdf_ticks(&ticks[0]) < sdf_ticks(&ticks[1])) {
-            /* A negative total lies outside the signed domain. Keep the
-             * diagnostic zero approximation for a previously unsigned pair. */
-            hold->value = 0;
-            sdf_tchk_limit_time(0, scope, &ticks[1]);
-            negative = false;
-      }
-      if (negative) {
-            if (!setup.defined) {
-                  s_vpi_time roundtrip = {0};
-                  if (sdf_tchk_limit_valid(reals[0].real, scope))
-                        sdf_tchk_limit_time(reals[0].real, scope, &roundtrip);
-                  if (roundtrip.type != vpiSimTime ||
-                      sdf_ticks(&roundtrip) != sdf_ticks(&ticks[0])) {
-                        vpi_printf("SDF ERROR: %s:%d: signed HOLD update cannot preserve "
-                                   "the omitted SETUP limit exactly in %s.\n",
-                                   sdf_fname, lineno, vpi_get_str(vpiFullName, scope));
-                        return false;
-                  }
-            }
-            if (setup.defined) reals[0].real = setup.value;
-            if (hold->defined) reals[1].real = hold->value;
-            else sdf_tchk_limit_time(-reals[1].real, scope, &ticks[1]);
-      } else {
-            delays.time_type = vpiSimTime;
-            delays.da = ticks;
-      }
-      vpi_put_delays(check, &delays);
-
-      /* The setter is void. A shared transport can reject even an unsigned
-       * replacement. Verify the resulting pair before reporting annotation
-       * or a compatibility approximation. */
-      s_vpi_time actual[2] = {{0}};
-      delays.time_type = vpiSimTime;
-      delays.da = actual;
-      vpi_get_delays(check, &delays);
-      bool expect_signed = negative && sdf_ticks(&ticks[1]);
-      bool matched = sdf_ticks(&actual[0]) == sdf_ticks(&ticks[0]) &&
-                     sdf_ticks(&actual[1]) == (expect_signed ? 0 : sdf_ticks(&ticks[1]));
-      *unchanged = old_setup == sdf_ticks(&actual[0]) && old_hold == sdf_ticks(&actual[1]);
-      if (matched && !sdf_ticks(&actual[1])) {
-            delays.time_type = vpiScaledRealTime;
-            vpi_get_delays(check, &delays);
-            *unchanged = *unchanged && old_real_hold == actual[1].real;
-            if (expect_signed && actual[1].real < 0) {
-                  s_vpi_time magnitude = {0};
-                  if (sdf_tchk_limit_valid(-actual[1].real, scope))
-                        sdf_tchk_limit_time(-actual[1].real, scope, &magnitude);
-                  matched = magnitude.type == vpiSimTime &&
-                            sdf_ticks(&magnitude) == sdf_ticks(&ticks[1]);
-            } else matched = !expect_signed && actual[1].real == 0;
-      }
-      if (!matched)
-            vpi_printf("SDF ERROR: %s:%d: SETUPHOLD limit update did not take effect in %s.\n",
-                       sdf_fname, lineno, vpi_get_str(vpiFullName, scope));
-      return matched;
 }
 
 /* SDF lists data before reference for SETUP, HOLD and SETUPHOLD.
@@ -1091,48 +1498,12 @@ static void sdf_setup_hold_values_cell(int check_type, struct sdf_tchk_port_s da
             matches += 1;
             vpiHandle scope = vpi_handle(vpiScope, check);
             double scale = sdf_delay_scale(scope);
-            double scaled_setup = fmax(0.0, setup.value) * scale;
-            double scaled_hold = fmax(0.0, hold.value) * scale;
-            /* Pass signed HOLD to an unconditional SETUPHOLD. VVP checks
-             * whether the shared data delay can still be set at startup. */
-            bool signed_hold = target == vpiSetupHold && hold.value < 0 &&
-                  setup.value >= 0 &&
-                  !vpi_handle(vpiCondition, vpi_handle(vpiTchkRefTerm, check)) &&
-                  !vpi_handle(vpiCondition, vpi_handle(vpiTchkDataTerm, check));
-            if (signed_hold) scaled_hold = hold.value * scale;
-            if ((setup.defined && !sdf_tchk_limit_valid(scaled_setup, scope)) ||
-                (hold.defined && !sdf_tchk_limit_valid(fabs(scaled_hold), scope))) {
-                  vpi_printf("SDF ERROR: %s:%d: unrepresentable %s limit\n",
-                             sdf_fname, lineno, name);
-                  continue;
-            }
-            bool unchanged = false;
-            if (target == vpiSetupHold) {
-                  struct sdf_delay_s setup_limit = {setup.defined, scaled_setup};
-                  struct sdf_delay_s hold_limit = {hold.defined, scaled_hold};
-                  if (!sdf_put_setuphold_pair(check, scope, setup_limit, &hold_limit,
-                                              lineno, &unchanged))
-                        continue;
-                  scaled_hold = hold_limit.value;
-                  sdf_report_negative_limits(target, scope, lineno, setup.value,
-                                             scaled_hold < 0 ? 0.0 : hold.value, &reported, unchanged);
-            } else {
-                  sdf_report_negative_limits(target, scope, lineno, setup.value,
-                                             hold.value, &reported, false);
-                  s_vpi_time value = {0};
-                  s_vpi_delay delays = {0};
-                  value.type = vpiScaledRealTime;
-                  value.real = target == vpiSetup ? scaled_setup : scaled_hold;
-                  delays.da = &value;
-                  delays.no_of_delays = 1;
-                  delays.time_type = vpiScaledRealTime;
-                  vpi_put_delays(check, &delays);
-            }
+            double scaled_setup = setup.value * scale;
+            double scaled_hold = hold.value * scale;
+            if (!sdf_put_two_event_limits(check, target, scope, setup, hold,
+                                          name, lineno, &reported)) continue;
             if (sdf_flag_inform) {
-                  if (unchanged)
-                        vpi_printf("SDF INFO: %s:%d: SETUPHOLD %s -> %s limits unchanged\n",
-                                   sdf_fname, lineno, data.port.string_val, reference.port.string_val);
-                  else if (check_type == vpiSetupHold)
+                  if (check_type == vpiSetupHold)
                         vpi_printf("SDF INFO: %s:%d: SETUPHOLD %s -> %s annotated\n",
                                    sdf_fname, lineno, data.port.string_val, reference.port.string_val);
                   else
@@ -1235,7 +1606,23 @@ static PLI_INT32 sys_sdf_annotate_calltf(ICARUS_VPI_CONST PLI_BYTE8*name)
 
       sdf_cur_cell = 0;
       sdf_callh = callh;
+      sdf_unsupported_count = 0;
+      sdf_repeated_iopath_count = 0;
       sdf_process_file(sdf_fd, fname);
+      sdf_cell_iopaths_clear();
+      sdf_apply_pathpulse_percent();
+      if (sdf_unsupported_count)
+	    vpi_printf("SDF WARNING: %s: %u unsupported %s ignored%s.\n", fname,
+	               sdf_unsupported_count,
+	               sdf_unsupported_count == 1 ? "entry was" : "entries were",
+	               sdf_flag_warning ? "" : " (list them with the vvp flag -sdf-warn)");
+      if (sdf_repeated_iopath_count)
+	    vpi_printf("SDF WARNING: %s: %u IOPATH %s the pins of an earlier entry "
+	               "of the same cell and %s it on every path between them%s.\n",
+	               fname, sdf_repeated_iopath_count,
+	               sdf_repeated_iopath_count == 1 ? "entry repeats" : "entries repeat",
+	               sdf_repeated_iopath_count == 1 ? "replaces" : "replace",
+	               sdf_flag_warning ? "" : " (list them with the vvp flag -sdf-warn)");
       sdf_callh = 0;
       free(wildcard_cells);
       wildcard_cells = NULL;

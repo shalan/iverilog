@@ -1,2 +1,2 @@
-ivltests/recovery_hdl_hierarchy_fail.v:7: error: $recovery reference must be an unselected local scalar signal.
+ivltests/recovery_hdl_hierarchy_fail.v:7: error: $recovery reference must be a local logic or bit signal, or a constant bit or part select of a local vector.
 1 error(s) during elaboration.

@@ -1056,12 +1056,82 @@ static void emit_removal_checks(ivl_scope_t scope)
       }
 }
 
+static void emit_skew_checks(ivl_scope_t scope)
+{
+      static const char*const names[] = {"$skew", "$timeskew", "$fullskew", "$nochange"};
+      unsigned idx;
+      for (idx = 0; idx < ivl_scope_skews(scope); idx += 1) {
+            ivl_skew_t check = ivl_scope_skew(scope, idx);
+            ivl_skew_kind_t kind = ivl_skew_kind(check);
+            ivl_signal_t notifier = ivl_skew_notifier(check);
+            int flags = kind == IVL_SKEW_TIMESKEW || kind == IVL_SKEW_FULLSKEW;
+            fprintf(vlog_out, "%*c%s(", indent, ' ', names[kind]);
+            emit_simple_timing_event(ivl_skew_reference(check),
+                                     ivl_skew_reference_edge(check));
+            emit_tchk_condition(ivl_skew_reference_condition(check),
+                                ivl_skew_reference_condition_kind(check));
+            fprintf(vlog_out, ", ");
+            emit_simple_timing_event(ivl_skew_data(check),
+                                     ivl_skew_data_edge(check));
+            emit_tchk_condition(ivl_skew_data_condition(check),
+                                ivl_skew_data_condition_kind(check));
+            fprintf(vlog_out, ", %.17e", ivl_skew_limit(check));
+            if (kind == IVL_SKEW_FULLSKEW || kind == IVL_SKEW_NOCHANGE)
+                  fprintf(vlog_out, ", %.17e", ivl_skew_limit2(check));
+            if (notifier || flags) fprintf(vlog_out, ", ");
+            if (notifier) emit_id(ivl_signal_basename(notifier));
+            if (flags)
+                  fprintf(vlog_out, ", %d, %d", ivl_skew_event_based(check),
+                          ivl_skew_remain_active(check));
+            fprintf(vlog_out, ");\n");
+      }
+}
+
+/* The optional tail of $setuphold and $recrem: notifier, timestamp and
+ * timecheck conditions, delayed reference and delayed data. */
+static void emit_stamp_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
+{
+      if (!signal) return;
+      emit_id(ivl_signal_basename(signal));
+      if (kind == IVL_TCHK_COND_CASE_EQ0) fprintf(vlog_out, " === 1'b0");
+      else if (kind == IVL_TCHK_COND_CASE_EQ1) fprintf(vlog_out, " === 1'b1");
+}
+
+static void emit_window_check_tail(ivl_signal_t notifier,
+                                   ivl_signal_t timestamp, ivl_tchk_cond_t timestamp_kind,
+                                   ivl_signal_t timecheck, ivl_tchk_cond_t timecheck_kind,
+                                   ivl_signal_t delayed_ref, ivl_signal_t delayed_data)
+{
+      int last = delayed_data ? 5 : delayed_ref ? 4 : timecheck ? 3 :
+                 timestamp ? 2 : notifier ? 1 : 0;
+      if (last >= 1) {
+            fprintf(vlog_out, ", ");
+            if (notifier) emit_id(ivl_signal_basename(notifier));
+      }
+      if (last >= 2) {
+            fprintf(vlog_out, ", ");
+            emit_stamp_condition(timestamp, timestamp_kind);
+      }
+      if (last >= 3) {
+            fprintf(vlog_out, ", ");
+            emit_stamp_condition(timecheck, timecheck_kind);
+      }
+      if (last >= 4) {
+            fprintf(vlog_out, ", ");
+            if (delayed_ref) emit_id(ivl_signal_basename(delayed_ref));
+      }
+      if (last >= 5) {
+            fprintf(vlog_out, ", ");
+            emit_id(ivl_signal_basename(delayed_data));
+      }
+      fprintf(vlog_out, ");\n");
+}
+
 static void emit_recrem_checks(ivl_scope_t scope)
 {
       unsigned idx;
       for (idx = 0; idx < ivl_scope_recrems(scope); idx += 1) {
             ivl_recrem_t check = ivl_scope_recrem(scope, idx);
-            ivl_signal_t notifier = ivl_recrem_notifier(check);
             fprintf(vlog_out, "%*c$recrem(", indent, ' ');
             emit_simple_timing_event(ivl_recrem_reference(check),
                                      ivl_recrem_reference_edge(check));
@@ -1074,11 +1144,13 @@ static void emit_recrem_checks(ivl_scope_t scope)
                                 ivl_recrem_data_condition_kind(check));
             fprintf(vlog_out, ", %.17e, %.17e", ivl_recrem_recovery_limit(check),
                     ivl_recrem_removal_limit(check));
-            if (notifier) {
-                  fprintf(vlog_out, ", ");
-                  emit_id(ivl_signal_basename(notifier));
-            }
-            fprintf(vlog_out, ");\n");
+            emit_window_check_tail(ivl_recrem_notifier(check),
+                                   ivl_recrem_timestamp_condition(check),
+                                   ivl_recrem_timestamp_condition_kind(check),
+                                   ivl_recrem_timecheck_condition(check),
+                                   ivl_recrem_timecheck_condition_kind(check),
+                                   ivl_recrem_delayed_reference(check),
+                                   ivl_recrem_delayed_data(check));
       }
 }
 
@@ -1087,7 +1159,6 @@ static void emit_setuphold_checks(ivl_scope_t scope)
       unsigned idx;
       for (idx = 0; idx < ivl_scope_setupholds(scope); idx += 1) {
             ivl_setuphold_t check = ivl_scope_setuphold(scope, idx);
-            ivl_signal_t notifier = ivl_setuphold_notifier(check);
             fprintf(vlog_out, "%*c$setuphold(", indent, ' ');
             emit_simple_timing_event(ivl_setuphold_reference(check),
                                      ivl_setuphold_reference_edge(check));
@@ -1100,21 +1171,13 @@ static void emit_setuphold_checks(ivl_scope_t scope)
                                 ivl_setuphold_data_condition_kind(check));
             fprintf(vlog_out, ", %.17e, %.17e", ivl_setuphold_setup_limit(check),
                     ivl_setuphold_hold_limit(check));
-            ivl_signal_t delayed_ref = ivl_setuphold_delayed_reference(check);
-            ivl_signal_t delayed_data = ivl_setuphold_delayed_data(check);
-            if (notifier || delayed_ref || delayed_data) {
-                  fprintf(vlog_out, ", ");
-                  if (notifier) emit_id(ivl_signal_basename(notifier));
-            }
-            if (delayed_ref || delayed_data) {
-                  fprintf(vlog_out, ",,, ");
-                  if (delayed_ref) emit_id(ivl_signal_basename(delayed_ref));
-                  if (delayed_data) {
-                        fprintf(vlog_out, ", ");
-                        emit_id(ivl_signal_basename(delayed_data));
-                  }
-            }
-            fprintf(vlog_out, ");\n");
+            emit_window_check_tail(ivl_setuphold_notifier(check),
+                                   ivl_setuphold_timestamp_condition(check),
+                                   ivl_setuphold_timestamp_condition_kind(check),
+                                   ivl_setuphold_timecheck_condition(check),
+                                   ivl_setuphold_timecheck_condition_kind(check),
+                                   ivl_setuphold_delayed_reference(check),
+                                   ivl_setuphold_delayed_data(check));
       }
 }
 
@@ -1129,7 +1192,8 @@ static void emit_specify(ivl_scope_t scope)
       if (ivl_scope_widths(scope) || ivl_scope_periods(scope) ||
           ivl_scope_setups(scope) || ivl_scope_holds(scope) ||
           ivl_scope_recoveries(scope) || ivl_scope_removals(scope) ||
-          ivl_scope_recrems(scope) || ivl_scope_setupholds(scope)) {
+          ivl_scope_recrems(scope) || ivl_scope_setupholds(scope) ||
+          ivl_scope_skews(scope)) {
             fprintf(vlog_out, "\n%*cspecify\n", indent, ' ');
             need_specify = 1;
             indent += indent_incr;
@@ -1139,6 +1203,7 @@ static void emit_specify(ivl_scope_t scope)
             emit_hold_checks(scope);
             emit_recovery_checks(scope);
             emit_removal_checks(scope);
+            emit_skew_checks(scope);
             emit_recrem_checks(scope);
             emit_setuphold_checks(scope);
       }

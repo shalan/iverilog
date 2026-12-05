@@ -200,6 +200,7 @@ typedef struct ivl_process_s  *ivl_process_t;
 typedef struct ivl_recovery_s    *ivl_recovery_t;
 typedef struct ivl_recrem_s *ivl_recrem_t;
 typedef struct ivl_removal_s    *ivl_removal_t;
+typedef struct ivl_skew_s       *ivl_skew_t;
 typedef struct ivl_scope_s    *ivl_scope_t;
 typedef struct ivl_setuphold_s *ivl_setuphold_t;
 typedef struct ivl_signal_s   *ivl_signal_t;
@@ -487,6 +488,14 @@ typedef enum ivl_tchk_cond_e {
       IVL_TCHK_COND_CASE_NE0 = 9,
       IVL_TCHK_COND_CASE_NE1 = 10
 } ivl_tchk_cond_t;
+
+/* The timing checks that an ivl_skew_t can be. */
+typedef enum ivl_skew_kind_e {
+      IVL_SKEW_SKEW = 0,
+      IVL_SKEW_TIMESKEW = 1,
+      IVL_SKEW_FULLSKEW = 2,
+      IVL_SKEW_NOCHANGE = 3
+} ivl_skew_kind_t;
 
 /* This is the type of a variable, and also used as the type for an
    expression. */
@@ -2005,6 +2014,49 @@ extern ivl_enumtype_t ivl_scope_enumerate(ivl_scope_t net, unsigned idx);
  * scope units. Edges are -1 (negedge), 0 (any change), or 1 (posedge).
  * Each event has its own optional qualifier, sampled on that event; a null
  * condition signal pairs with NONE and means the event is unconditional. */
+/* SKEW-FAMILY TIMING CHECKS
+ * An ivl_skew_t is a $skew, $timeskew, $fullskew or $nochange with scalar
+ * terminals; ivl_skew_kind says which. The reference and data events, their
+ * edges (-1 negedge, 0 any change, 1 posedge), qualifiers and the notifier
+ * are as for the other two-event checks.
+ *
+ * ivl_skew_limit
+ *    The limit of $skew and $timeskew, the reference-first limit of
+ *    $fullskew, or the start edge offset of $nochange, in module time units.
+ * ivl_skew_limit2
+ *    The data-first limit of $fullskew or the end edge offset of $nochange.
+ *    The $nochange offsets may be negative.
+ * ivl_skew_event_based, ivl_skew_remain_active
+ *    The constant flags of $timeskew and $fullskew.
+ */
+extern unsigned ivl_scope_skews(ivl_scope_t net);
+extern ivl_skew_t ivl_scope_skew(ivl_scope_t net, unsigned idx);
+extern ivl_scope_t ivl_skew_scope(ivl_skew_t check);
+extern ivl_skew_kind_t ivl_skew_kind(ivl_skew_t check);
+extern ivl_signal_t ivl_skew_reference(ivl_skew_t check);
+extern ivl_signal_t ivl_skew_data(ivl_skew_t check);
+extern ivl_signal_t ivl_skew_notifier(ivl_skew_t check);
+extern ivl_signal_t ivl_skew_reference_condition(ivl_skew_t check);
+extern ivl_tchk_cond_t ivl_skew_reference_condition_kind(ivl_skew_t check);
+extern ivl_signal_t ivl_skew_data_condition(ivl_skew_t check);
+extern ivl_tchk_cond_t ivl_skew_data_condition_kind(ivl_skew_t check);
+extern int ivl_skew_reference_edge(ivl_skew_t check);
+extern int ivl_skew_data_edge(ivl_skew_t check);
+extern double ivl_skew_limit(ivl_skew_t check);
+extern double ivl_skew_limit2(ivl_skew_t check);
+extern int ivl_skew_event_based(ivl_skew_t check);
+extern int ivl_skew_remain_active(ivl_skew_t check);
+extern const char*ivl_skew_file(ivl_skew_t check);
+extern unsigned ivl_skew_lineno(ivl_skew_t check);
+
+/* ivl_tchk_group
+ *    Takes any timing check object. Single-bit checks that were made from
+ *    one declaration with a vector terminal return the same nonzero number,
+ *    unique in the design; they report one violation per time step. Other
+ *    checks return 0.
+ */
+extern unsigned ivl_tchk_group(const void*check);
+
 extern unsigned ivl_scope_setups(ivl_scope_t net);
 extern ivl_setup_t ivl_scope_setup(ivl_scope_t net, unsigned idx);
 extern ivl_scope_t ivl_setup_scope(ivl_setup_t check);
@@ -2099,6 +2151,12 @@ extern ivl_tchk_cond_t ivl_recrem_reference_condition_kind(ivl_recrem_t check);
 extern int ivl_recrem_reference_edge(ivl_recrem_t check);
 extern double ivl_recrem_removal_limit(ivl_recrem_t check);
 extern ivl_scope_t ivl_recrem_scope(ivl_recrem_t check);
+extern ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check);
+extern ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check);
+extern ivl_signal_t ivl_recrem_timecheck_condition(ivl_recrem_t check);
+extern ivl_tchk_cond_t ivl_recrem_timecheck_condition_kind(ivl_recrem_t check);
+extern ivl_signal_t ivl_recrem_timestamp_condition(ivl_recrem_t check);
+extern ivl_tchk_cond_t ivl_recrem_timestamp_condition_kind(ivl_recrem_t check);
 
 extern unsigned     ivl_scope_events(ivl_scope_t net);
 extern ivl_event_t  ivl_scope_event(ivl_scope_t net, unsigned idx);
@@ -2165,6 +2223,10 @@ extern ivl_tchk_cond_t ivl_setuphold_reference_condition_kind(ivl_setuphold_t ch
 extern int ivl_setuphold_reference_edge(ivl_setuphold_t check);
 extern ivl_scope_t ivl_setuphold_scope(ivl_setuphold_t check);
 extern double ivl_setuphold_setup_limit(ivl_setuphold_t check);
+extern ivl_signal_t ivl_setuphold_timecheck_condition(ivl_setuphold_t check);
+extern ivl_tchk_cond_t ivl_setuphold_timecheck_condition_kind(ivl_setuphold_t check);
+extern ivl_signal_t ivl_setuphold_timestamp_condition(ivl_setuphold_t check);
+extern ivl_tchk_cond_t ivl_setuphold_timestamp_condition_kind(ivl_setuphold_t check);
 
 /* SIGNALS
  * Signals are named things in the Verilog source, like wires and

@@ -1,0 +1,8 @@
+(DELAYFILE (SDFVERSION "3.0") (DIVIDER .) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "skcell") (INSTANCE)
+  (TIMINGCHECK
+    (SKEW (posedge clk1) (posedge clk2) (6))
+    (SKEW (COND en (posedge clk1)) (posedge clk2) (6))
+    (BIDIRECTSKEW (posedge clk1) (posedge clk2) (6) (6))
+    (NOCHANGE (posedge we) addr (3.0) (2.0))
+  )))

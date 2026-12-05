@@ -7579,14 +7579,42 @@ static std::string ordinary_path_condition_name(Design*des, NetScope*scope,
       return sig->name().str();
 }
 
+static std::string ordinary_path_condition_key(Design*des, NetScope*scope,
+                                              const PExpr*expr,
+                                              std::string&text);
+
+// An operand of !, ~, &&, ||, & or |. A bare name becomes a typed,
+// length-delimited leaf so that it cannot run into its neighbours.
+static std::string path_condition_operand(Design*des, NetScope*scope,
+                                         const PExpr*expr, std::string&text)
+{
+      std::string key = ordinary_path_condition_key(des, scope, expr, text);
+      if (key.empty() || key[0] == ' ') return key;
+      std::ostringstream leaf;
+      leaf << " V" << key.size() << ':' << key;
+      return leaf.str();
+}
+
 // Preserve source condition identity, not its optimized condition nexus.
 // Bare names keep the existing encoding. Expression keys start with a space,
 // which cannot occur in a Verilog identifier, and use typed, length-delimited
 // leaves and ordered binary trees. The SDF parser constructs the same keys.
+// On scalars ! and ~ select the same condition, as do && and &, and || and
+// |, so each pair shares one key (cell libraries write "if (A&!B)").
 static std::string ordinary_path_condition_key(Design*des, NetScope*scope,
                                               const PExpr*expr,
                                               std::string&text)
 {
+      if (const PEUnary*unary = dynamic_cast<const PEUnary*>(expr)) {
+            if (unary->get_op() != '!' && unary->get_op() != '~') return {};
+            std::string arg_text;
+            std::string arg = path_condition_operand(des, scope,
+                                                    unary->get_expr(), arg_text);
+            if (arg.empty()) return {};
+            text = "(!" + arg_text + ")";
+            return " N" + arg;
+      }
+
       const PEBinary*binary = dynamic_cast<const PEBinary*>(expr);
       if (!binary) {
             std::string name = ordinary_path_condition_name(des, scope, expr);
@@ -7611,16 +7639,16 @@ static std::string ordinary_path_condition_key(Design*des, NetScope*scope,
             return key.str();
       }
 
-      if (binary->peek_opcode() == 'a' || binary->peek_opcode() == 'o') {
+      if (binary->peek_opcode() == 'a' || binary->peek_opcode() == 'o'
+          || binary->peek_opcode() == '&' || binary->peek_opcode() == '|') {
             std::string left_text, right_text;
-            std::string left = ordinary_path_condition_key(des, scope,
+            std::string left = path_condition_operand(des, scope,
                                               binary->peek_left(), left_text);
-            std::string right = ordinary_path_condition_key(des, scope,
+            std::string right = path_condition_operand(des, scope,
                                               binary->peek_right(), right_text);
-            // Logical leaves must be comparisons, not bare names or constants.
-            if (left.empty() || right.empty()
-                || left[0] != ' ' || right[0] != ' ') return {};
-            const bool is_or = binary->peek_opcode() == 'o';
+            if (left.empty() || right.empty()) return {};
+            const bool is_or = binary->peek_opcode() == 'o'
+                            || binary->peek_opcode() == '|';
             text = "(" + left_text + (is_or ? " || " : " && ") + right_text + ")";
             return (is_or ? " O" : " A") + left + right;
       }
@@ -7919,6 +7947,123 @@ static NetNet*timing_check_signal(Design*des, NetScope*scope,
       return sig;
 }
 
+/* An event terminal may be a scalar signal, a constant bit or part select
+ * of a local vector, or a whole vector. The checks themselves work on scalar
+ * terminals, so a selected or vector terminal becomes one scalar net per
+ * bit, named the way SDF names that bit ("d[3]"). */
+static const perm_string tchk_bit_attribute = perm_string::literal("_ivl_tchk_bit");
+
+static NetNet* timing_check_bit_net(Design*des, NetScope*scope, NetNet*sig,
+                                    long index, const LineInfo&loc, const char*kind)
+{
+      ostringstream text;
+      text << sig->name() << "[" << index << "]";
+      perm_string name = lex_strings.make(text.str().c_str());
+      if (NetNet*found = scope->find_signal(name)) {
+            if (found->attribute(tchk_bit_attribute).len() > 0) return found;
+            cerr << loc.get_fileline() << ": error: " << kind << " terminal "
+                 << name << " conflicts with the signal \\" << name
+                 << "  declared in " << scope_path(scope) << "." << endl;
+            des->errors += 1;
+            return nullptr;
+      }
+      NetNet*bit = new NetNet(scope, name, NetNet::WIRE, &netvector_t::scalar_logic);
+      bit->set_line(loc);
+      bit->attribute(tchk_bit_attribute, verinum(std::string("1")));
+      NetPartSelect*select = new NetPartSelect(sig, sig->sb_to_idx({}, index), 1,
+                                               NetPartSelect::VP);
+      select->set_line(loc);
+      des->add_node(select);
+      connect(select->pin(0), bit->pin(0));
+      return bit;
+}
+
+static bool timing_check_terminals(Design*des, NetScope*scope,
+                                   const pform_name_t&name, const LineInfo&loc,
+                                   const char*kind, const char*role,
+                                   std::vector<NetNet*>&bits)
+{
+      bits.clear();
+      NetNet*sig = name.size() == 1 ? scope->find_signal(name.front().name) : nullptr;
+      if (!sig || sig->unpacked_dimensions() != 0 || sig->packed_dimensions() > 1
+          || (sig->data_type() != IVL_VT_LOGIC && sig->data_type() != IVL_VT_BOOL)
+          || name.front().index.size() > 1
+          || (sig->packed_dimensions() == 0 && !name.front().index.empty())) {
+            cerr << loc.get_fileline() << ": error: " << kind << " " << role
+                 << " must be a local logic or bit signal, or a constant bit"
+                 << " or part select of a local vector." << endl;
+            des->errors += 1;
+            return false;
+      }
+      if (sig->packed_dimensions() == 0) {
+            bits.push_back(sig);
+            return true;
+      }
+
+      // The declared indices of the selected bits, most significant first.
+      long first = sig->packed_dims().front().get_msb();
+      long last = sig->packed_dims().front().get_lsb();
+      if (!name.front().index.empty()) {
+            const index_component_t&select = name.front().index.front();
+            bool part = select.sel == index_component_t::SEL_PART;
+            bool indexed = select.sel == index_component_t::SEL_IDX_UP
+                        || select.sel == index_component_t::SEL_IDX_DO;
+            bool valid = part || indexed || select.sel == index_component_t::SEL_BIT;
+            bool descending = first >= last;
+            std::unique_ptr<NetExpr> msb, lsb;
+            if (valid) msb.reset(elab_and_eval(des, scope, select.msb, -1, true));
+            if (part || indexed)
+                  lsb.reset(elab_and_eval(des, scope, select.lsb, -1, true));
+            const auto*msb_value = dynamic_cast<const NetEConst*>(msb.get());
+            const auto*lsb_value = dynamic_cast<const NetEConst*>(lsb.get());
+            valid = valid && msb_value && msb_value->value().try_long(first);
+            last = first;
+            if (valid && (part || indexed))
+                  valid = lsb_value && lsb_value->value().try_long(last);
+            if (valid && indexed) {
+                  // [base +: width] and [base -: width]
+                  long base = first, width = last;
+                  long low = select.sel == index_component_t::SEL_IDX_UP
+                           ? base : base - width + 1;
+                  long high = low + width - 1;
+                  valid = width > 0;
+                  first = descending ? high : low;
+                  last = descending ? low : high;
+            } else if (valid && part) {
+                  // A part select runs the way the vector is declared.
+                  valid = descending ? first >= last : first <= last;
+            }
+            valid = valid && sig->sb_is_valid({}, first) && sig->sb_is_valid({}, last);
+            if (!valid) {
+                  cerr << loc.get_fileline() << ": error: " << kind << " " << role
+                       << " select must be an in-range constant bit or part"
+                       << " select of " << sig->name() << "." << endl;
+                  des->errors += 1;
+                  return false;
+            }
+      }
+      for (long index = first ;; index += first <= last ? 1 : -1) {
+            NetNet*bit = timing_check_bit_net(des, scope, sig, index, loc, kind);
+            if (!bit) return false;
+            bits.push_back(bit);
+            if (index == last) break;
+      }
+      return true;
+}
+
+/* The single-bit checks made from one declaration share a group, so that
+ * bits changing in the same time step are reported as one violation and
+ * toggle the notifier once (IEEE 1364-2005 15.6). */
+static unsigned timing_check_group(const LineInfo&loc, const char*kind, size_t count)
+{
+      static unsigned groups = 0;
+      if (count <= 1) return 0;
+      if (count > 1024)
+            cerr << loc.get_fileline() << ": warning: " << kind << " with vector"
+                 << " terminals becomes " << count << " single-bit checks." << endl;
+      return ++groups;
+}
+
 /* Preserve a small local qualifier directly, without adding a Boolean net or
  * gating the physical timing signal. Check the parsed shape before expression
  * optimization so unsupported expressions cannot become accidentally admitted. */
@@ -8030,23 +8175,29 @@ void PWidth::elaborate(Design*des, NetScope*scope) const
                                         reference_->condition.get(),
                                         condition, condition_kind))
             return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                            *this, "$width", false);
+      std::vector<NetNet*> references;
+      bool have_reference = timing_check_terminals(des, scope, reference_->name,
+                                                   *this, "$width", "reference",
+                                                   references);
       NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
                                                       *this, "$width", true)
                                   : nullptr;
-      if (!reference || (notifier_ && !notifier)) return;
+      if (!have_reference || (notifier_ && !notifier)) return;
       double limit = 0.0, threshold = 0.0;
       if (!timing_check_constant(des, scope, limit_.get(), *this,
                                  "$width", "limit", limit)) return;
       if (threshold_ && !timing_check_constant(des, scope, threshold_.get(), *this,
                                               "$width", "threshold", threshold))
             return;
-      std::unique_ptr<NetWidth> check(new NetWidth(scope, reference, notifier,
-                                          posedge, limit, threshold,
-                                         condition, condition_kind));
-      check->set_line(*this);
-      scope->add_width(std::move(check));
+      unsigned group = timing_check_group(*this, "$width", references.size());
+      for (NetNet*reference : references) {
+            std::unique_ptr<NetWidth> check(new NetWidth(scope, reference, notifier,
+                                                posedge, limit, threshold,
+                                                condition, condition_kind));
+            check->tchk_group = group;
+            check->set_line(*this);
+            scope->add_width(std::move(check));
+      }
 }
 
 void PPeriod::elaborate(Design*des, NetScope*scope) const
@@ -8065,20 +8216,26 @@ void PPeriod::elaborate(Design*des, NetScope*scope) const
                                         reference_->condition.get(),
                                         condition, condition_kind))
             return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                            *this, "$period", false);
+      std::vector<NetNet*> references;
+      bool have_reference = timing_check_terminals(des, scope, reference_->name,
+                                                   *this, "$period", "reference",
+                                                   references);
       NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
                                                       *this, "$period", true)
                                   : nullptr;
-      if (!reference || (notifier_ && !notifier)) return;
+      if (!have_reference || (notifier_ && !notifier)) return;
       double limit = 0.0;
       if (!timing_check_constant(des, scope, limit_.get(), *this,
                                  "$period", "limit", limit)) return;
-      std::unique_ptr<NetPeriod> check(new NetPeriod(scope, reference, notifier,
-                                                   reference_->posedge, limit,
-                                                   condition, condition_kind));
-      check->set_line(*this);
-      scope->add_period(std::move(check));
+      unsigned group = timing_check_group(*this, "$period", references.size());
+      for (NetNet*reference : references) {
+            std::unique_ptr<NetPeriod> check(new NetPeriod(scope, reference, notifier,
+                                                         reference_->posedge, limit,
+                                                         condition, condition_kind));
+            check->tchk_group = group;
+            check->set_line(*this);
+            scope->add_period(std::move(check));
+      }
 }
 
 /* Two-event timing checks retain a qualifier independently for each event.
@@ -8108,132 +8265,163 @@ static bool timing_check_event(Design*des, NetScope*scope, const LineInfo&loc,
       return true;
 }
 
-void PSetup::elaborate(Design*des, NetScope*scope) const
+/* The parts that every two-event check has: both events with their edges
+ * and qualifiers, the scalar terminals of each event, and the notifier. */
+struct timing_check_pair_t {
+      std::vector<NetNet*> reference, data;
+      NetNet*notifier = nullptr;
+      int reference_edge = 0, data_edge = 0;
+      NetNet*reference_condition = nullptr, *data_condition = nullptr;
+      ivl_tchk_cond_t reference_condition_kind = IVL_TCHK_COND_NONE;
+      ivl_tchk_cond_t data_condition_kind = IVL_TCHK_COND_NONE;
+      unsigned group = 0;
+};
+
+static bool timing_check_pair(Design*des, NetScope*scope, const LineInfo&loc,
+                              const char*kind,
+                              const PTimingCheck::event_t&reference,
+                              const PTimingCheck::event_t&data,
+                              const pform_name_t*notifier,
+                              timing_check_pair_t&pair)
+{
+      if (!timing_check_event(des, scope, loc, reference, kind, "reference",
+                              pair.reference_edge, pair.reference_condition,
+                              pair.reference_condition_kind) ||
+          !timing_check_event(des, scope, loc, data, kind, "data",
+                              pair.data_edge, pair.data_condition,
+                              pair.data_condition_kind))
+            return false;
+      bool have_reference = timing_check_terminals(des, scope, reference.name, loc,
+                                                   kind, "reference", pair.reference);
+      bool have_data = timing_check_terminals(des, scope, data.name, loc,
+                                              kind, "data", pair.data);
+      pair.notifier = notifier ? timing_check_signal(des, scope, *notifier,
+                                                     loc, kind, true)
+                               : nullptr;
+      if (!have_reference || !have_data || (notifier && !pair.notifier))
+            return false;
+      pair.group = timing_check_group(loc, kind,
+                                      pair.reference.size() * pair.data.size());
+      return true;
+}
+
+template <class CHECK>
+static void timing_check_single_limit(Design*des, NetScope*scope, const LineInfo&loc,
+                                      const char*kind,
+                                      const PTimingCheck::event_t&reference,
+                                      const PTimingCheck::event_t&data,
+                                      PExpr*limit_expr, const pform_name_t*notifier,
+                                      void (NetScope::*add)(std::unique_ptr<CHECK>))
 {
       if (!gn_specify_blocks_flag) return;
-      int reference_edge, data_edge;
-      NetNet*reference_condition, *data_condition;
-      ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-      if (!timing_check_event(des, scope, *this, *reference_, "$setup", "reference",
-                              reference_edge, reference_condition,
-                              reference_condition_kind) ||
-          !timing_check_event(des, scope, *this, *data_, "$setup", "data",
-                              data_edge, data_condition, data_condition_kind))
+      timing_check_pair_t pair;
+      if (!timing_check_pair(des, scope, loc, kind, reference, data, notifier, pair))
             return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                             *this, "$setup", false);
-      NetNet*data = timing_check_signal(des, scope, data_->name,
-                                        *this, "$setup", false, "data");
-      NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                       *this, "$setup", true)
-                                  : nullptr;
-      if (!reference || !data || (notifier_ && !notifier)) return;
       double limit = 0.0;
-      if (!timing_check_constant(des, scope, limit_.get(), *this,
-                                 "$setup", "limit", limit)) return;
-      std::unique_ptr<NetSetup> check(new NetSetup(scope, reference, data,
-                                          notifier, reference_edge, data_edge,
-                                          limit, reference_condition,
-                                          reference_condition_kind,
-                                          data_condition, data_condition_kind));
-      check->set_line(*this);
-      scope->add_setup(std::move(check));
+      if (!timing_check_constant(des, scope, limit_expr, loc, kind, "limit", limit))
+            return;
+      for (NetNet*reference_bit : pair.reference) {
+            for (NetNet*data_bit : pair.data) {
+                  std::unique_ptr<CHECK> check(new CHECK(scope, reference_bit, data_bit,
+                        pair.notifier, pair.reference_edge, pair.data_edge, limit,
+                        pair.reference_condition, pair.reference_condition_kind,
+                        pair.data_condition, pair.data_condition_kind));
+                  check->tchk_group = pair.group;
+                  check->set_line(loc);
+                  (scope->*add)(std::move(check));
+            }
+      }
+}
+
+void PSetup::elaborate(Design*des, NetScope*scope) const
+{
+      timing_check_single_limit<NetSetup>(des, scope, *this, "$setup", *reference_,
+            *data_, limit_.get(), notifier_.get(), &NetScope::add_setup);
 }
 
 void PHold::elaborate(Design*des, NetScope*scope) const
 {
-      if (!gn_specify_blocks_flag) return;
-      int reference_edge, data_edge;
-      NetNet*reference_condition, *data_condition;
-      ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-      if (!timing_check_event(des, scope, *this, *reference_, "$hold", "reference",
-                              reference_edge, reference_condition,
-                              reference_condition_kind) ||
-          !timing_check_event(des, scope, *this, *data_, "$hold", "data",
-                              data_edge, data_condition, data_condition_kind))
-            return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                             *this, "$hold", false);
-      NetNet*data = timing_check_signal(des, scope, data_->name,
-                                        *this, "$hold", false, "data");
-      NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                       *this, "$hold", true)
-                                  : nullptr;
-      if (!reference || !data || (notifier_ && !notifier)) return;
-      double limit = 0.0;
-      if (!timing_check_constant(des, scope, limit_.get(), *this,
-                                 "$hold", "limit", limit)) return;
-      std::unique_ptr<NetHold> check(new NetHold(scope, reference, data,
-                                          notifier, reference_edge, data_edge,
-                                          limit, reference_condition,
-                                          reference_condition_kind,
-                                          data_condition, data_condition_kind));
-      check->set_line(*this);
-      scope->add_hold(std::move(check));
+      timing_check_single_limit<NetHold>(des, scope, *this, "$hold", *reference_,
+            *data_, limit_.get(), notifier_.get(), &NetScope::add_hold);
 }
 
 void PRecovery::elaborate(Design*des, NetScope*scope) const
 {
-      if (!gn_specify_blocks_flag) return;
-      int reference_edge, data_edge;
-      NetNet*reference_condition, *data_condition;
-      ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-      if (!timing_check_event(des, scope, *this, *reference_, "$recovery", "reference",
-                              reference_edge, reference_condition,
-                              reference_condition_kind) ||
-          !timing_check_event(des, scope, *this, *data_, "$recovery", "data",
-                              data_edge, data_condition, data_condition_kind))
-            return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                             *this, "$recovery", false);
-      NetNet*data = timing_check_signal(des, scope, data_->name,
-                                        *this, "$recovery", false, "data");
-      NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                       *this, "$recovery", true)
-                                  : nullptr;
-      if (!reference || !data || (notifier_ && !notifier)) return;
-      double limit = 0.0;
-      if (!timing_check_constant(des, scope, limit_.get(), *this,
-                                 "$recovery", "limit", limit)) return;
-      std::unique_ptr<NetRecovery> check(new NetRecovery(scope, reference, data,
-                                          notifier, reference_edge, data_edge,
-                                          limit, reference_condition,
-                                          reference_condition_kind,
-                                          data_condition, data_condition_kind));
-      check->set_line(*this);
-      scope->add_recovery(std::move(check));
+      timing_check_single_limit<NetRecovery>(des, scope, *this, "$recovery",
+            *reference_, *data_, limit_.get(), notifier_.get(),
+            &NetScope::add_recovery);
 }
 
 void PRemoval::elaborate(Design*des, NetScope*scope) const
 {
+      timing_check_single_limit<NetRemoval>(des, scope, *this, "$removal",
+            *reference_, *data_, limit_.get(), notifier_.get(),
+            &NetScope::add_removal);
+}
+
+/* The event_based_flag and remain_active_flag of $timeskew and $fullskew
+ * are constant expressions; a nonzero value sets the flag. */
+static bool timing_check_flag(Design*des, NetScope*scope, PExpr*expr,
+                              const LineInfo&loc, const char*kind,
+                              const char*which, bool&flag)
+{
+      flag = false;
+      if (!expr) return true;
+      std::unique_ptr<NetExpr> value(elab_and_eval(des, scope, expr, -1, true));
+      const auto*bits = dynamic_cast<const NetEConst*>(value.get());
+      if (!bits || !bits->value().is_defined()) {
+            cerr << loc.get_fileline() << ": error: " << kind << " " << which
+                 << " must be a constant expression." << endl;
+            des->errors += 1;
+            return false;
+      }
+      flag = !bits->value().is_zero();
+      return true;
+}
+
+void PSkewCheck::elaborate(Design*des, NetScope*scope) const
+{
       if (!gn_specify_blocks_flag) return;
-      int reference_edge, data_edge;
-      NetNet*reference_condition, *data_condition;
-      ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-      if (!timing_check_event(des, scope, *this, *reference_, "$removal", "reference",
-                              reference_edge, reference_condition,
-                              reference_condition_kind) ||
-          !timing_check_event(des, scope, *this, *data_, "$removal", "data",
-                              data_edge, data_condition, data_condition_kind))
+      static const char*const names[] = {"$skew", "$timeskew", "$fullskew", "$nochange"};
+      const char*kind = names[kind_];
+      const bool offsets = kind_ == NOCHANGE;
+      timing_check_pair_t pair;
+      if (!timing_check_pair(des, scope, *this, kind, *reference_, *data_,
+                             notifier_.get(), pair)) return;
+      if (offsets && pair.reference_edge == 0) {
+            cerr << get_fileline() << ": error: $nochange reference must be a"
+                 << " posedge or negedge event." << endl;
+            des->errors += 1;
             return;
-      NetNet*reference = timing_check_signal(des, scope, reference_->name,
-                                             *this, "$removal", false);
-      NetNet*data = timing_check_signal(des, scope, data_->name,
-                                        *this, "$removal", false, "data");
-      NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                       *this, "$removal", true)
-                                  : nullptr;
-      if (!reference || !data || (notifier_ && !notifier)) return;
-      double limit = 0.0;
-      if (!timing_check_constant(des, scope, limit_.get(), *this,
-                                 "$removal", "limit", limit)) return;
-      std::unique_ptr<NetRemoval> check(new NetRemoval(scope, reference, data,
-                                          notifier, reference_edge, data_edge,
-                                          limit, reference_condition,
-                                          reference_condition_kind,
-                                          data_condition, data_condition_kind));
-      check->set_line(*this);
-      scope->add_removal(std::move(check));
+      }
+      // The $nochange offsets may be negative, which shrinks the window.
+      double limit = 0.0, limit2 = 0.0;
+      if (!timing_check_constant(des, scope, limit_.get(), *this, kind,
+                                 offsets ? "start edge offset"
+                                         : kind_ == FULLSKEW ? "first limit" : "limit",
+                                 limit, offsets, offsets)) return;
+      if (limit2_ && !timing_check_constant(des, scope, limit2_.get(), *this, kind,
+                                            offsets ? "end edge offset" : "second limit",
+                                            limit2, offsets, offsets)) return;
+      bool event_based, remain_active;
+      if (!timing_check_flag(des, scope, event_based_flag_.get(), *this, kind,
+                             "event_based_flag", event_based) ||
+          !timing_check_flag(des, scope, remain_active_flag_.get(), *this, kind,
+                             "remain_active_flag", remain_active)) return;
+      for (NetNet*reference_bit : pair.reference) {
+            for (NetNet*data_bit : pair.data) {
+                  std::unique_ptr<NetSkewCheck> check(new NetSkewCheck(
+                        static_cast<ivl_skew_kind_t>(kind_), scope,
+                        reference_bit, data_bit, pair.notifier,
+                        pair.reference_edge, pair.data_edge, limit, limit2,
+                        event_based, remain_active,
+                        pair.reference_condition, pair.reference_condition_kind,
+                        pair.data_condition, pair.data_condition_kind));
+                  check->tchk_group = pair.group;
+                  check->set_line(*this);
+                  scope->add_skew(std::move(check));
+            }
+      }
 }
 
 // Several timing declarations may request the same delayed copy (e.g. a
@@ -8350,70 +8538,134 @@ static bool timing_check_copy(Design*des, NetScope*scope, NetNet*source,
       return true;
 }
 
-// Optional timestamp/timecheck conditions gate two separate operations. A
-// skipped declaration must still drive the delayed nets used by the cell.
-static void skip_conditioned_timing_check(Design*des, NetScope*scope,
+/* Drive the delayed terminal of one event. With a vector event the delayed
+ * terminal is an unselected vector of the same width, taken bit by bit in
+ * declaration order. `terminals` receives the delayed net of each bit. */
+static bool timing_check_copies(Design*des, NetScope*scope,
+                                const std::vector<NetNet*>&sources,
+                                const pform_name_t*name, const LineInfo&loc,
+                                const char*kind, std::vector<NetNet*>*terminals)
+{
+      if (terminals) terminals->assign(sources.size(), nullptr);
+      if (!name) return true;
+      if (sources.size() == 1)
+            return timing_check_copy(des, scope, sources[0], name, loc, kind,
+                                     terminals ? &(*terminals)[0] : nullptr);
+
+      NetNet*dest = name->size() == 1 && name->front().index.empty()
+            ? scope->find_signal(name->front().name) : nullptr;
+      if (!dest || dest->packed_dimensions() != 1 || dest->unpacked_dimensions() != 0
+          || dest->vector_width() != sources.size()) {
+            cerr << loc.get_fileline() << ": error: " << kind << " delayed terminal"
+                 << " of a vector event must be a local vector of the same width."
+                 << endl;
+            des->errors += 1;
+            return false;
+      }
+      long msb = dest->packed_dims().front().get_msb();
+      long lsb = dest->packed_dims().front().get_lsb();
+      for (size_t idx = 0 ; idx < sources.size() ; idx += 1) {
+            index_component_t select;
+            select.sel = index_component_t::SEL_BIT;
+            select.msb = new PENumber(new verinum(
+                  (int64_t)(msb <= lsb ? msb + (long)idx : msb - (long)idx)));
+            select.lsb = nullptr;
+            name_component_t component(name->front().name);
+            component.index.push_back(select);
+            pform_name_t bit_name;
+            bit_name.push_back(component);
+            if (!timing_check_copy(des, scope, sources[idx], &bit_name, loc, kind,
+                                   terminals ? &(*terminals)[idx] : nullptr))
+                  return false;
+      }
+      return true;
+}
+
+// Optional timestamp/timecheck conditions gate two separate operations:
+// recording an event and checking against a recorded one. They take the
+// same restricted forms as an event qualifier. A declaration with any other
+// form is skipped, but must still drive the delayed nets used by the cell.
+static bool timing_check_stamp_conditions(Design*des, NetScope*scope,
                                           const LineInfo&loc, const char*kind,
+                                          const PExpr*timestamp_expr,
+                                          const PExpr*timecheck_expr,
                                           const PTimingCheck::event_t&reference,
                                           const pform_name_t*delayed_reference,
                                           const PTimingCheck::event_t&data,
-                                          const pform_name_t*delayed_data)
+                                          const pform_name_t*delayed_data,
+                                          NetNet*&timestamp, ivl_tchk_cond_t&timestamp_kind,
+                                          NetNet*&timecheck, ivl_tchk_cond_t&timecheck_kind)
 {
+      if (timing_check_condition(scope, timestamp_expr, false, timestamp, timestamp_kind) &&
+          timing_check_condition(scope, timecheck_expr, false, timecheck, timecheck_kind))
+            return true;
+
       cerr << loc.get_fileline() << ": warning: " << kind << " timestamp/timecheck"
-           << " conditions are not currently supported; skipping this timing check." << endl;
+           << " conditions other than a local scalar signal, or that signal"
+           << " === 1'b0 or === 1'b1, are not currently supported;"
+           << " skipping this timing check." << endl;
 
       auto copy_terminal = [&](const PTimingCheck::event_t&event,
                                const pform_name_t*dest, const char*role) {
             if (!dest) return;
-            NetNet*source = timing_check_signal(des, scope, event.name, loc,
-                                                kind, false, role);
-            if (source) timing_check_copy(des, scope, source, dest, loc, kind);
+            std::vector<NetNet*> sources;
+            if (timing_check_terminals(des, scope, event.name, loc, kind, role,
+                                       sources))
+                  timing_check_copies(des, scope, sources, dest, loc, kind, nullptr);
       };
       copy_terminal(reference, delayed_reference, "reference");
       copy_terminal(data, delayed_data, "data");
+      return false;
 }
 
 void PRecRem::elaborate(Design*des, NetScope*scope) const
 {
       if (gn_specify_blocks_flag) {
-            if (timestamp_cond_ || timecheck_cond_) {
-                  skip_conditioned_timing_check(des, scope, *this, "$recrem",
+            NetNet*timestamp_condition, *timecheck_condition;
+            ivl_tchk_cond_t timestamp_condition_kind, timecheck_condition_kind;
+            if (!timing_check_stamp_conditions(des, scope, *this, "$recrem",
+                        timestamp_cond_.get(), timecheck_cond_.get(),
                         *reference_event_, delayed_reference_.get(),
-                        *data_event_, delayed_data_.get());
-                  return;
-            }
-            int reference_edge, data_edge;
-            NetNet*reference_condition, *data_condition;
-            ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-            if (!timing_check_event(des, scope, *this, *reference_event_, "$recrem",
-                                    "reference", reference_edge, reference_condition,
-                                    reference_condition_kind) ||
-                !timing_check_event(des, scope, *this, *data_event_, "$recrem",
-                                    "data", data_edge, data_condition,
-                                    data_condition_kind)) return;
-            NetNet*reference = timing_check_signal(des, scope, reference_event_->name,
-                                                   *this, "$recrem", false);
-            NetNet*data = timing_check_signal(des, scope, data_event_->name,
-                                              *this, "$recrem", false, "data");
-            NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                             *this, "$recrem", true)
-                                        : nullptr;
-            if (!reference || !data || (notifier_ && !notifier)) return;
+                        *data_event_, delayed_data_.get(),
+                        timestamp_condition, timestamp_condition_kind,
+                        timecheck_condition, timecheck_condition_kind)) return;
+            timing_check_pair_t pair;
+            if (!timing_check_pair(des, scope, *this, "$recrem", *reference_event_,
+                                   *data_event_, notifier_.get(), pair)) return;
             double recovery_limit = 0.0, removal_limit = 0.0;
+            // Negative limits are kept. VVP delays the terminals to make every
+            // limit of the checks that share them nonnegative, and falls back
+            // to zero for a limit that cannot be met.
             if (!timing_check_constant(des, scope, setup_limit_.get(), *this,
-                                       "$recrem", "recovery limit", recovery_limit, true) ||
+                                       "$recrem", "recovery limit", recovery_limit,
+                                       true, true) ||
                 !timing_check_constant(des, scope, hold_limit_.get(), *this,
-                                       "$recrem", "removal limit", removal_limit, true)) return;
-            if (!timing_check_copy(des, scope, reference, delayed_reference_.get(),
-                                   *this, "$recrem") ||
-                !timing_check_copy(des, scope, data, delayed_data_.get(),
-                                   *this, "$recrem")) return;
-            std::unique_ptr<NetRecRem> check(new NetRecRem(scope, reference,
-                  data, notifier, reference_edge, data_edge, recovery_limit, removal_limit,
-                  reference_condition, reference_condition_kind,
-                  data_condition, data_condition_kind));
-            check->set_line(*this);
-            scope->add_recrem(std::move(check));
+                                       "$recrem", "removal limit", removal_limit,
+                                       true, true)) return;
+            std::vector<NetNet*> delayed_reference, delayed_data;
+            if (!timing_check_copies(des, scope, pair.reference,
+                                     delayed_reference_.get(), *this, "$recrem",
+                                     &delayed_reference) ||
+                !timing_check_copies(des, scope, pair.data, delayed_data_.get(),
+                                     *this, "$recrem", &delayed_data)) return;
+            for (size_t ref = 0 ; ref < pair.reference.size() ; ref += 1) {
+                  for (size_t dat = 0 ; dat < pair.data.size() ; dat += 1) {
+                        std::unique_ptr<NetRecRem> check(new NetRecRem(scope,
+                              pair.reference[ref], pair.data[dat], pair.notifier,
+                              pair.reference_edge, pair.data_edge,
+                              recovery_limit, removal_limit,
+                              pair.reference_condition, pair.reference_condition_kind,
+                              pair.data_condition, pair.data_condition_kind));
+                        check->set_stamp_conditions(
+                              timestamp_condition, timestamp_condition_kind,
+                              timecheck_condition, timecheck_condition_kind);
+                        check->delayed_reference = delayed_reference[ref];
+                        check->delayed_data = delayed_data[dat];
+                        check->tchk_group = pair.group;
+                        check->set_line(*this);
+                        scope->add_recrem(std::move(check));
+                  }
+            }
             return;
       }
 
@@ -8482,53 +8734,51 @@ void PRecRem::elaborate(Design*des, NetScope*scope) const
 void PSetupHold::elaborate(Design*des, NetScope*scope) const
 {
       if (gn_specify_blocks_flag) {
-            if (timestamp_cond_ || timecheck_cond_) {
-                  skip_conditioned_timing_check(des, scope, *this, "$setuphold",
+            NetNet*timestamp_condition, *timecheck_condition;
+            ivl_tchk_cond_t timestamp_condition_kind, timecheck_condition_kind;
+            if (!timing_check_stamp_conditions(des, scope, *this, "$setuphold",
+                        timestamp_cond_.get(), timecheck_cond_.get(),
                         *reference_event_, delayed_reference_.get(),
-                        *data_event_, delayed_data_.get());
-                  return;
-            }
-            int reference_edge, data_edge;
-            NetNet*reference_condition, *data_condition;
-            ivl_tchk_cond_t reference_condition_kind, data_condition_kind;
-            if (!timing_check_event(des, scope, *this, *reference_event_, "$setuphold",
-                                    "reference", reference_edge, reference_condition,
-                                    reference_condition_kind) ||
-                !timing_check_event(des, scope, *this, *data_event_, "$setuphold",
-                                    "data", data_edge, data_condition,
-                                    data_condition_kind)) return;
-            NetNet*reference = timing_check_signal(des, scope, reference_event_->name,
-                                                   *this, "$setuphold", false);
-            NetNet*data = timing_check_signal(des, scope, data_event_->name,
-                                              *this, "$setuphold", false, "data");
-            NetNet*notifier = notifier_ ? timing_check_signal(des, scope, *notifier_,
-                                                             *this, "$setuphold", true)
-                                        : nullptr;
-            if (!reference || !data || (notifier_ && !notifier)) return;
+                        *data_event_, delayed_data_.get(),
+                        timestamp_condition, timestamp_condition_kind,
+                        timecheck_condition, timecheck_condition_kind)) return;
+            timing_check_pair_t pair;
+            if (!timing_check_pair(des, scope, *this, "$setuphold", *reference_event_,
+                                   *data_event_, notifier_.get(), pair)) return;
             double setup_limit = 0.0, hold_limit = 0.0;
+            // Negative limits are kept. VVP delays the terminals to make every
+            // limit of the checks that share them nonnegative, and falls back
+            // to zero for a limit that cannot be met.
             if (!timing_check_constant(des, scope, setup_limit_.get(), *this,
-                                       "$setuphold", "setup limit", setup_limit, true) ||
+                                       "$setuphold", "setup limit", setup_limit,
+                                       true, true) ||
                 !timing_check_constant(des, scope, hold_limit_.get(), *this,
-                                       "$setuphold", "hold limit", hold_limit, true,
-                                       !reference_condition && !data_condition)) return;
-            // Keep the zero approximation for a negative limit outside the
-            // single-check interior-delay domain. VVP checks feasibility across
-            // the shared stream and enforces the startup restriction on updates.
-            if (hold_limit < 0.0 && setup_limit <= -hold_limit) {
-                  cerr << get_fileline() << ": sorry: negative $setuphold hold limit in "
-                       << scope_path(scope) << " is not currently supported; using zero." << endl;
-                  hold_limit = 0.0;
+                                       "$setuphold", "hold limit", hold_limit,
+                                       true, true)) return;
+            std::vector<NetNet*> delayed_reference, delayed_data;
+            if (!timing_check_copies(des, scope, pair.reference,
+                                     delayed_reference_.get(), *this, "$setuphold",
+                                     &delayed_reference) ||
+                !timing_check_copies(des, scope, pair.data, delayed_data_.get(),
+                                     *this, "$setuphold", &delayed_data)) return;
+            for (size_t ref = 0 ; ref < pair.reference.size() ; ref += 1) {
+                  for (size_t dat = 0 ; dat < pair.data.size() ; dat += 1) {
+                        std::unique_ptr<NetSetupHold> check(new NetSetupHold(scope,
+                              pair.reference[ref], pair.data[dat], pair.notifier,
+                              pair.reference_edge, pair.data_edge,
+                              setup_limit, hold_limit,
+                              pair.reference_condition, pair.reference_condition_kind,
+                              pair.data_condition, pair.data_condition_kind));
+                        check->set_stamp_conditions(
+                              timestamp_condition, timestamp_condition_kind,
+                              timecheck_condition, timecheck_condition_kind);
+                        check->delayed_reference = delayed_reference[ref];
+                        check->delayed_data = delayed_data[dat];
+                        check->tchk_group = pair.group;
+                        check->set_line(*this);
+                        scope->add_setuphold(std::move(check));
+                  }
             }
-            std::unique_ptr<NetSetupHold> check(new NetSetupHold(scope, reference,
-                  data, notifier, reference_edge, data_edge, setup_limit, hold_limit,
-                  reference_condition, reference_condition_kind,
-                  data_condition, data_condition_kind));
-            if (!timing_check_copy(des, scope, reference, delayed_reference_.get(),
-                                   *this, "$setuphold", &check->delayed_reference) ||
-                !timing_check_copy(des, scope, data, delayed_data_.get(),
-                                   *this, "$setuphold", &check->delayed_data)) return;
-            check->set_line(*this);
-            scope->add_setuphold(std::move(check));
             return;
       }
 

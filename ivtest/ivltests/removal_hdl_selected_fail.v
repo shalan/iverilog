@@ -4,5 +4,5 @@
 module rr_nested(R,C);input R,C;endmodule
 module tb(R,C);
  input R;input [1:0] C;reg n;
- specify $removal(posedge R,posedge C[0],10,n);endspecify
+ specify $removal(posedge R,posedge C[2],10,n);endspecify
 endmodule

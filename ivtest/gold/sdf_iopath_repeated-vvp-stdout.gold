@@ -1,0 +1,3 @@
+SDF WARNING: ivltests/sdf_iopath_repeated.sdf:6: IOPATH A -> X is given again for the same cell; this entry replaces the earlier one on every path between the two pins.
+SDF WARNING: ivltests/sdf_iopath_repeated.sdf: 1 IOPATH entry repeats the pins of an earlier entry of the same cell and replaces it on every path between them.
+PASSED

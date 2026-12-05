@@ -763,7 +763,20 @@ static vpiHandle portinfo_iterate(int code, vpiHandle ref)
 
 vpiHandle vpiPortInfo::vpi_iterate(int code)
 {
+	// The interconnect paths that end at this port.
+      if (code == vpiInterModPath)
+	    return vpip_make_intermodpath_iterator(this);
       return portinfo_iterate(code, this);
+}
+
+void vpiPortInfo::vpi_get_delays(p_vpi_delay del)
+{
+      vpip_port_get_delays(this, del);
+}
+
+void vpiPortInfo::vpi_put_delays(p_vpi_delay del)
+{
+      vpip_port_put_delays(this, del);
 }
 
 

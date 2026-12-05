@@ -143,50 +143,72 @@ These flags affect the general behavior of the compiler.
     General four-state timing-check behavior remains unverified.
 
     VVP also implements local scalar ``$setup``, ``$hold``, ``$setuphold``,
-    ``$recovery``, ``$removal`` and ``$recrem`` checks with finite nonnegative
-    limits and optional scalar notifiers.
-    Each event in these checks can independently use a local scalar
-    ``&&&`` qualifier: a bare signal, ``signal === 1'b0``, or
+    ``$recovery``, ``$removal`` and ``$recrem`` checks with optional scalar
+    notifiers. Each event in these checks can independently use a local
+    scalar ``&&&`` qualifier: a bare signal, ``signal === 1'b0``, or
     ``signal === 1'b1``.
 
     In scalar ``$setuphold`` and ``$recrem`` declarations, a delayed terminal
     can be a local scalar net or a constant bit of a one-dimensional packed
     net. Declarations sharing a destination bit must use the same source.
-    Supplying the optional timestamp condition or timecheck condition produces a warning
-    and skips that check. Its named delayed terminals still drive the cell.
-    Other supported checks remain active and can be annotated.
+    The optional timestamp condition and timecheck condition take the same
+    three forms as an event qualifier. The timestamp condition gates the
+    event that opens a violation window and the timecheck condition the
+    event that closes it; both are read when that event is delivered on the
+    delayed terminals. Any other expression produces a warning and skips
+    that check. Its named delayed terminals still drive the cell.
 
-    An unconditional ``$setuphold`` can use a negative HOLD declared in HDL or
-    back-annotated from SDF at the start of simulation. Checks on the same
-    local data source share one delayed-data stream in that instance. The
-    reference stays at its original time. VVP quantizes the limits to the
-    module precision, then shifts the data by
-    the largest negative HOLD magnitude plus one global simulation tick.
-    Every enabled participant must admit that shift with positive remaining
-    SETUP. Diagnostics measure intervals on the delivered signals.
-    Scaled-real VPI reads return the signed HOLD and unsigned tick reads
-    return zero for that component.
+    Either limit of a ``$setuphold`` or ``$recrem`` can be negative, in HDL
+    or back-annotated from SDF, with or without conditions. VVP then
+    evaluates the checks of an instance on delayed copies of their terminals,
+    which also drive the named delayed nets (IEEE 1364-2005 15.5). All
+    checks that share a terminal are solved together for the smallest
+    terminal delays that make every limit nonnegative: a negative HOLD or
+    REMOVAL delays the data event, a negative SETUP or RECOVERY the reference
+    event. A legal data change inside a negative HOLD region therefore
+    leaves the old value in a cell that uses the delayed nets.
 
-    Apply the signed limits at simulation time zero, before any participating
-    check sees a selected reference edge. To change the shift, apply the
-    limits before a named delayed-data terminal delivers a non-X value or
-    queues a transition. With implicit delayed data, VVP can still deliver one
-    time-zero binary initialization at the new shift if its earlier value
-    has populated only the internal timing history. For separate SDF
-    entries that start from HDL 0/0, apply the
-    positive SETUP before the negative HOLD, or supply both in a single
-    SETUPHOLD entry. A HOLD applied first can take the diagnosed zero
-    approximation at the then-current SETUP. A write that cannot configure
-    the shared stream reports a diagnostic and
-    preserves that object's previous limits. Other timing roles on the
-    raw data source can preclude a shift. Combined checks retain a diagnosed
-    zero approximation for negative SETUP, negative RECOVERY/REMOVAL, and
-    certain out-of-domain HOLD limits. Standalone checks require nonnegative
-    HDL limits. If a negative SDF limit matches a ``$setup``, ``$hold``,
+    The delays are recomputed when a limit changes and take effect at the
+    next terminal event, so the order of SDF entries, separate SETUP and HOLD
+    entries, and the time of the ``$sdf_annotate`` call do not matter. A
+    negative limit that cannot be met together with the other limits on its
+    terminals (the two limits of a check must sum to at least two simulation
+    ticks) is replaced by zero with a run-time warning. Violation messages
+    give the time of the closing event and the interval at the cell
+    terminals, and the limit as declared or annotated. Scaled-real VPI reads
+    return the signed limits; unsigned tick reads return zero for a
+    negative limit.
+
+    Standalone checks have no delayed terminals and require nonnegative HDL
+    limits. If a negative SDF limit matches a ``$setup``, ``$hold``,
     ``$recovery`` or ``$removal`` check, the annotator reports an SDF error and
     sets the limit to zero. For WIDTH and PERIOD, it reports an SDF error
     and retains the previous limit. An unmatched SDF timing check reports
     an SDF error and annotation continues with the next record.
+
+    A terminal of a timing check can be a vector net, a constant bit select
+    or a constant part select of one (IEEE 1364-2005 15.6). Each bit is
+    checked on its own, and each bit of one vector terminal against each bit
+    of the other. Bits that violate in the same time step give one message
+    and one notifier toggle. A delayed terminal of ``$setuphold`` or
+    ``$recrem`` whose event is a vector must be a vector of the same width.
+    An SDF port without an index sets the limit for every bit, and a port
+    with an index (``d[3]``) for that bit only.
+
+    ``$skew``, ``$timeskew``, ``$fullskew`` and ``$nochange`` are checked as
+    IEEE 1364-2005 15.3 describes them, including the ``event_based_flag``
+    and ``remain_active_flag`` arguments, which must be constants.
+    ``$timeskew`` and ``$fullskew`` are timer based unless the event based
+    flag is set: the violation is reported when the limit runs out, not at
+    the late event. Events on both terminals in one time step never
+    violate. ``$nochange`` needs an edge on its reference event, and its
+    offsets may be negative. SDF SKEW entries annotate ``$skew`` and
+    ``$timeskew``, BIDIRECTSKEW ``$fullskew``, and NOCHANGE ``$nochange``.
+
+    A violation toggles the notifier after the active events of the time
+    step, so a state element sensitive to both the notifier and the
+    violating edge ends at the notifier response. Timing checks can be
+    turned off at run time; see the timing check arguments of ``vvp``.
 
   * std-include/no-std-include
 

@@ -1795,13 +1795,15 @@ vpiHandle vpi_handle_multi(PLI_INT32 type,
 	    return nullptr;
       }
 
-      if (!dynamic_cast<vvp_fun_buft*>(net1->fun)) {
+	// A port that has its own delay (SDF PORT) carries that delay in
+	// place of its buffer.
+      if (!dynamic_cast<vvp_fun_buft*>(net1->fun) && !port1->delay_fun) {
 	    fprintf(stderr, "Error: functor of net1 must be"
 		    "vvp_fun_buft\n");
 	    return nullptr;
       }
 
-      if (!dynamic_cast<vvp_fun_buft*>(net2->fun)) {
+      if (!dynamic_cast<vvp_fun_buft*>(net2->fun) && !port2->delay_fun) {
 	    fprintf(stderr, "Error: functor of net2 must be"
 		    "vvp_fun_buft\n");
 	    return nullptr;

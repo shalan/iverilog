@@ -419,8 +419,12 @@ const char*draw_input_from_net(ivl_nexus_t nex)
 }
 
 
+/* "*" marks a local net, which has no VPI object. "+" marks the scalar net
+ * of one bit of a timing-check terminal: it has a VPI object, named as the
+ * bit is ("d[3]"), that is not listed in its scope. */
 static const char *local_flag_str( ivl_signal_t sig )
 {
+    if (ivl_signal_attr(sig, "_ivl_tchk_bit")) return "+";
     return ivl_signal_local(sig)? "*" : "";
 }
 
@@ -2416,10 +2420,19 @@ static void draw_pulse_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
       }
 }
 
+/* The single-bit checks made from one declaration with a vector terminal
+ * share a group, announced in front of each of their records. */
+static void draw_tchk_group(const void*check)
+{
+      unsigned group = ivl_tchk_group(check);
+      if (group) fprintf(vvp_out, "    .tchk_group %u;\n", group);
+}
+
 /* Emit exactly one record for each elaborated declaration, after its signals. */
 static void draw_width_in_scope(ivl_width_t check)
 {
       ivl_signal_t notifier = ivl_width_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_width %u %u, \"%s\", v%p_0, %.17e, %.17e, ",
               ivl_file_table_index(ivl_width_file(check)), ivl_width_lineno(check),
               ivl_width_posedge(check) ? "posedge" : "negedge",
@@ -2439,6 +2452,7 @@ static const char*two_event_edge(int edge)
 static void draw_period_in_scope(ivl_period_t check)
 {
       ivl_signal_t notifier = ivl_period_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_period %u %u, \"%s\", v%p_0, %.17e, ",
               ivl_file_table_index(ivl_period_file(check)), ivl_period_lineno(check),
               ivl_period_posedge(check) ? "posedge" : "negedge",
@@ -2469,9 +2483,30 @@ static void draw_two_event_conditions(ivl_signal_t reference,
       else fprintf(vvp_out, ", \"\", 1");
 }
 
+/* $setuphold and $recrem add the timestamp and timecheck conditions as a
+ * second pair of labels. All four pairs are written when either is present. */
+static void draw_window_conditions(ivl_signal_t reference,
+                                    ivl_tchk_cond_t reference_kind,
+                                    ivl_signal_t data,
+                                    ivl_tchk_cond_t data_kind,
+                                    ivl_signal_t timestamp,
+                                    ivl_tchk_cond_t timestamp_kind,
+                                    ivl_signal_t timecheck,
+                                    ivl_tchk_cond_t timecheck_kind)
+{
+      if (!timestamp && !timecheck) {
+            draw_two_event_conditions(reference, reference_kind, data, data_kind);
+            return;
+      }
+      if (!reference && !data) fprintf(vvp_out, ", \"\", 1, \"\", 1");
+      else draw_two_event_conditions(reference, reference_kind, data, data_kind);
+      draw_two_event_conditions(timestamp, timestamp_kind, timecheck, timecheck_kind);
+}
+
 static void draw_setup_in_scope(ivl_setup_t check)
 {
       ivl_signal_t notifier = ivl_setup_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_setup %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, ",
               ivl_file_table_index(ivl_setup_file(check)), ivl_setup_lineno(check),
               two_event_edge(ivl_setup_reference_edge(check)),
@@ -2490,6 +2525,7 @@ static void draw_setup_in_scope(ivl_setup_t check)
 static void draw_hold_in_scope(ivl_hold_t check)
 {
       ivl_signal_t notifier = ivl_hold_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_hold %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, ",
               ivl_file_table_index(ivl_hold_file(check)), ivl_hold_lineno(check),
               two_event_edge(ivl_hold_reference_edge(check)),
@@ -2508,6 +2544,7 @@ static void draw_hold_in_scope(ivl_hold_t check)
 static void draw_recovery_in_scope(ivl_recovery_t check)
 {
       ivl_signal_t notifier = ivl_recovery_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_recovery %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, ",
               ivl_file_table_index(ivl_recovery_file(check)), ivl_recovery_lineno(check),
               two_event_edge(ivl_recovery_reference_edge(check)),
@@ -2526,6 +2563,7 @@ static void draw_recovery_in_scope(ivl_recovery_t check)
 static void draw_removal_in_scope(ivl_removal_t check)
 {
       ivl_signal_t notifier = ivl_removal_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_removal %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, ",
               ivl_file_table_index(ivl_removal_file(check)), ivl_removal_lineno(check),
               two_event_edge(ivl_removal_reference_edge(check)),
@@ -2541,9 +2579,46 @@ static void draw_removal_in_scope(ivl_removal_t check)
       fprintf(vvp_out, ";\n");
 }
 
+/* $skew, $timeskew, $fullskew and $nochange share one record with every
+ * field present: kind, both events, two limits (the second is 0 where the
+ * check has one), the flags (1 event based, 2 remain active), the notifier
+ * or an empty string, and the two qualifiers as for the other checks. */
+static void draw_skew_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
+{
+      if (signal) fprintf(vvp_out, ", \"v%p_0\", %u", signal,
+                          kind == IVL_TCHK_COND_BARE ? 2U :
+                          kind == IVL_TCHK_COND_CASE_EQ0 ? 0U : 1U);
+      else fprintf(vvp_out, ", \"\", 1");
+}
+
+static void draw_skew_in_scope(ivl_skew_t check)
+{
+      static const char*const kinds[] = {"skew", "timeskew", "fullskew", "nochange"};
+      ivl_signal_t notifier = ivl_skew_notifier(check);
+      draw_tchk_group(check);
+      fprintf(vvp_out, "    .tchk_skew %u %u, \"%s\", \"%s\", v%p_0, \"%s\", v%p_0,"
+              " %.17e, %.17e, %u, ",
+              ivl_file_table_index(ivl_skew_file(check)), ivl_skew_lineno(check),
+              kinds[ivl_skew_kind(check)],
+              two_event_edge(ivl_skew_reference_edge(check)),
+              ivl_skew_reference(check),
+              two_event_edge(ivl_skew_data_edge(check)), ivl_skew_data(check),
+              ivl_skew_limit(check), ivl_skew_limit2(check),
+              (ivl_skew_event_based(check) ? 1U : 0U) |
+              (ivl_skew_remain_active(check) ? 2U : 0U));
+      if (notifier) fprintf(vvp_out, "v%p_0", notifier);
+      else fprintf(vvp_out, "\"\"");
+      draw_skew_condition(ivl_skew_reference_condition(check),
+                          ivl_skew_reference_condition_kind(check));
+      draw_skew_condition(ivl_skew_data_condition(check),
+                          ivl_skew_data_condition_kind(check));
+      fprintf(vvp_out, ";\n");
+}
+
 static void draw_recrem_in_scope(ivl_recrem_t check)
 {
       ivl_signal_t notifier = ivl_recrem_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_recrem %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, %.17e, ",
               ivl_file_table_index(ivl_recrem_file(check)), ivl_recrem_lineno(check),
               two_event_edge(ivl_recrem_reference_edge(check)),
@@ -2552,16 +2627,21 @@ static void draw_recrem_in_scope(ivl_recrem_t check)
               ivl_recrem_recovery_limit(check), ivl_recrem_removal_limit(check));
       if (notifier) fprintf(vvp_out, "v%p_0", notifier);
       else fprintf(vvp_out, "\"\"");
-      draw_two_event_conditions(ivl_recrem_reference_condition(check),
-                                ivl_recrem_reference_condition_kind(check),
-                                ivl_recrem_data_condition(check),
-                                ivl_recrem_data_condition_kind(check));
+      draw_window_conditions(ivl_recrem_reference_condition(check),
+                             ivl_recrem_reference_condition_kind(check),
+                             ivl_recrem_data_condition(check),
+                             ivl_recrem_data_condition_kind(check),
+                             ivl_recrem_timestamp_condition(check),
+                             ivl_recrem_timestamp_condition_kind(check),
+                             ivl_recrem_timecheck_condition(check),
+                             ivl_recrem_timecheck_condition_kind(check));
       fprintf(vvp_out, ";\n");
 }
 
 static void draw_setuphold_in_scope(ivl_setuphold_t check)
 {
       ivl_signal_t notifier = ivl_setuphold_notifier(check);
+      draw_tchk_group(check);
       fprintf(vvp_out, "    .tchk_setuphold %u %u, \"%s\", v%p_0, \"%s\", v%p_0, %.17e, %.17e, ",
               ivl_file_table_index(ivl_setuphold_file(check)), ivl_setuphold_lineno(check),
               two_event_edge(ivl_setuphold_reference_edge(check)),
@@ -2570,10 +2650,14 @@ static void draw_setuphold_in_scope(ivl_setuphold_t check)
               ivl_setuphold_setup_limit(check), ivl_setuphold_hold_limit(check));
       if (notifier) fprintf(vvp_out, "v%p_0", notifier);
       else fprintf(vvp_out, "\"\"");
-      draw_two_event_conditions(ivl_setuphold_reference_condition(check),
-                                ivl_setuphold_reference_condition_kind(check),
-                                ivl_setuphold_data_condition(check),
-                                ivl_setuphold_data_condition_kind(check));
+      draw_window_conditions(ivl_setuphold_reference_condition(check),
+                             ivl_setuphold_reference_condition_kind(check),
+                             ivl_setuphold_data_condition(check),
+                             ivl_setuphold_data_condition_kind(check),
+                             ivl_setuphold_timestamp_condition(check),
+                             ivl_setuphold_timestamp_condition_kind(check),
+                             ivl_setuphold_timecheck_condition(check),
+                             ivl_setuphold_timecheck_condition_kind(check));
       fprintf(vvp_out, ";\n");
 }
 
@@ -2788,7 +2872,8 @@ int draw_scope(ivl_scope_t net, ivl_scope_t parent)
 
       if (ivl_scope_setups(net) || ivl_scope_holds(net) ||
           ivl_scope_recoveries(net) || ivl_scope_removals(net) ||
-          ivl_scope_recrems(net) || ivl_scope_setupholds(net)) {
+          ivl_scope_recrems(net) || ivl_scope_setupholds(net) ||
+          ivl_scope_skews(net)) {
             fprintf(vvp_out, "    .scope S_%p;\n", net);
             for (idx = 0; idx < ivl_scope_setups(net); idx += 1)
                   draw_setup_in_scope(ivl_scope_setup(net, idx));
@@ -2798,6 +2883,8 @@ int draw_scope(ivl_scope_t net, ivl_scope_t parent)
                   draw_recovery_in_scope(ivl_scope_recovery(net, idx));
             for (idx = 0; idx < ivl_scope_removals(net); idx += 1)
                   draw_removal_in_scope(ivl_scope_removal(net, idx));
+            for (idx = 0; idx < ivl_scope_skews(net); idx += 1)
+                  draw_skew_in_scope(ivl_scope_skew(net, idx));
             for (idx = 0; idx < ivl_scope_recrems(net); idx += 1)
                   draw_recrem_in_scope(ivl_scope_recrem(net, idx));
             for (idx = 0; idx < ivl_scope_setupholds(net); idx += 1)

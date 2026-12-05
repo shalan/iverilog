@@ -11,7 +11,7 @@ module tb;
       C = 0; D = 0; notifier = 0; #1;
       $rrc_population("tb", 1);
       $rrc_watch("tb", "recrem", "C", "posedge", "D", "any",
-                 0, 0, 8, 8, "notifier", 1'b0, 0);
+                 -1, 0, 8, 8, "notifier", 1'b0, 0);
       $rrc_start;
       #1; $rrc_finish;
       $finish(0);

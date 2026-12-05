@@ -20,6 +20,9 @@
  */
 
 extern int sdflex(void);
+extern int sdf_paren_depth(void);
+extern void sdf_skip_to_close(int depth);
+extern void sdf_discard_token(int token);
 static void yyerror(const char*msg);
 # include  "vpi_user.h"
 # include  "sdf_parse_priv.h"
@@ -87,6 +90,21 @@ static char* local_condition_name(char*text)
       return unescape_identifier(text);
 }
 
+/* A bare name inside a larger condition is a typed, length-delimited leaf,
+   exactly as the compiler writes it. */
+static void condition_operand(struct sdf_cond_expr_s*expr)
+{
+      char length[3*sizeof(size_t)+1];
+      char*key;
+      if (expr->kind != SDF_COND_NAME) return;
+      sprintf(length, "%zu", strlen(expr->key));
+      key = malloc(strlen(expr->key) + strlen(length) + 4);
+      sprintf(key, " V%s:%s", length, expr->key);
+      free(expr->key);
+      expr->key = key;
+      expr->kind = SDF_COND_EXPRESSION;
+}
+
 /* Match the compiler's source identity without evaluating the condition.
    Leading space distinguishes expression keys from all identifier names.
    Length-delimited names and binary nodes preserve operand order and grouping.
@@ -111,8 +129,11 @@ static struct sdf_cond_expr_s condition_binary(char op,
                         result.kind = SDF_COND_EXPRESSION;
                   }
             }
-      } else if ((op == 'a' || op == 'o') && left.kind == SDF_COND_EXPRESSION
-                 && right.kind == SDF_COND_EXPRESSION) {
+      } else if ((op == 'a' || op == 'o')
+                 && (left.kind == SDF_COND_EXPRESSION || left.kind == SDF_COND_NAME)
+                 && (right.kind == SDF_COND_EXPRESSION || right.kind == SDF_COND_NAME)) {
+            condition_operand(&left);
+            condition_operand(&right);
             size_t left_len = strlen(left.key);
             size_t right_len = strlen(right.key);
             if (right_len <= (size_t)-1 - 3
@@ -146,6 +167,41 @@ static struct sdf_tchk_condition_s timing_condition(
       return result;
 }
 
+/* On a scalar "!" and "~" select the same condition, so both use one key. */
+static struct sdf_cond_expr_s condition_unary(struct sdf_cond_expr_s arg)
+{
+      struct sdf_cond_expr_s result = {SDF_COND_UNSUPPORTED, 0, 0};
+      condition_operand(&arg);
+      if (arg.kind == SDF_COND_EXPRESSION) {
+	    result.key = malloc(strlen(arg.key) + 3);
+	    sprintf(result.key, " N%s", arg.key);
+	    result.kind = SDF_COND_EXPRESSION;
+      }
+      free(arg.key);
+      return result;
+}
+
+/* Discard the rest of the construct whose opening parenthesis has the given
+   depth, and leave its closing parenthesis as the next token. A lookahead
+   token that was already read belongs to the discarded text, unless it is
+   that closing parenthesis. Bison's own error recovery stops at the first
+   ")" it meets, which is the wrong one whenever the bad entry has nested
+   parentheses. A file that ends inside the entry cannot be resumed. */
+#define SKIP_CONSTRUCT(depth) do { \
+      stop_edge_id(); \
+      if (yychar == YYEOF) YYABORT; \
+      if (!(yychar == ')' && sdf_paren_depth() == (int)(depth) - 1)) { \
+	    if (yychar != YYEMPTY) { \
+		  sdf_discard_token(yychar); \
+		  yyclearin; \
+	    } \
+	    sdf_skip_to_close(depth); \
+      } \
+      yyerrok; \
+} while (0)
+
+static const struct sdf_delay_s no_value = {0, 0.0};
+
 /* This is the hierarchy separator to use. */
 char sdf_use_hchar = '.';
 
@@ -164,6 +220,8 @@ static void warn_timing_check_logical_not(const char* kind, int line)
       char*  string_val;
 
       struct sdf_delay_s delay;
+      struct sdf_delval_s delval;
+      struct sdf_path_s path;
       struct port_with_edge_s port_with_edge;
       struct sdf_tchk_port_s tchk_port;
       struct sdf_tchk_condition_s tchk_condition;
@@ -172,16 +230,21 @@ static void warn_timing_check_logical_not(const char* kind, int line)
       struct sdf_cond_expr_s condition;
 };
 
-%token K_ABSOLUTE K_CELL K_CELLTYPE K_COND K_CONDELSE K_DATE K_DELAYFILE
-%token K_DELAY K_DESIGN K_DIVIDER K_HOLD K_INCREMENT K_INSTANCE
-%token K_INTERCONNECT K_IOPATH K_NEGEDGE K_PATHPULSE K_PATHPULSEPERCENT
-%token K_PERIOD K_POSEDGE K_PROCESS K_PROGRAM
-%token K_RECREM K_RECOVERY K_REMOVAL K_SDFVERSION K_SETUP K_SETUPHOLD
+%token K_ABSOLUTE K_CCOND K_CELL K_CELLTYPE K_COND K_CONDELSE K_DATE
+%token K_DELAYFILE K_DELAY K_DESIGN K_DEVICE K_DIVIDER K_HOLD K_INCREMENT
+%token K_INSTANCE K_INTERCONNECT K_IOPATH K_NEGEDGE K_PATHPULSE
+%token K_PATHPULSEPERCENT K_PERIOD K_PORT K_POSEDGE K_PROCESS K_PROGRAM
+%token K_RECREM K_RECOVERY K_REMOVAL K_RETAIN K_SCOND K_SDFVERSION K_SETUP
+%token K_SETUPHOLD
 %token K_TEMPERATURE K_TIMESCALE K_TIMINGCHECK K_VENDOR K_VERSION
 %token K_VOLTAGE K_WIDTH
+%token K_BIDIRECTSKEW K_NOCHANGE K_SKEW
 %token K_01 K_10 K_0Z K_Z1 K_1Z K_Z0
 %token K_EQ K_NE K_CEQ K_CNE K_LOGICAL_ONE K_LOGICAL_ZERO
 %token K_LAND K_LOR
+
+  /* The value of "(" is the parenthesis depth it opens. */
+%token <int_val> '('
 
 %token HCHAR
 %token <string_val> QSTRING IDENTIFIER
@@ -197,13 +260,15 @@ static void warn_timing_check_logical_not(const char* kind, int line)
 %destructor { free($$.port.string_val); free($$.condition.name); } scalar_port_tchk
 %type <string_val> celltype
 %type <string_val> cell_instance
-%type <string_val> hierarchical_identifier
+%type <string_val> hierarchical_identifier tchk_port_name
 %type <string_val> port port_instance
 
 %type <interconnect_port> port_interconnect
 
 %type <real_val> signed_real_number
-%type <delay> delval rvalue_opt rvalue rtriple signed_real_number_opt
+%type <delay> rvalue_opt rvalue rtriple signed_real_number_opt
+%type <delval> delval
+%type <path> input_output_path_opt input_output_path
 
 %type <int_val> edge_identifier cond_edge_start cond_edge_identifier
 %type <port_with_edge> port_edge port_spec scalar_tchk_port_spec
@@ -213,13 +278,16 @@ static void warn_timing_check_logical_not(const char* kind, int line)
 
 %left K_LOR
 %left K_LAND
+%left '|'
+%left '&'
 %left K_EQ K_NE K_CEQ K_CNE
+%right UNARY
 
 %%
 
 source_file
   : '(' K_DELAYFILE sdf_header_list cell_list ')'
-  | '(' K_DELAYFILE error ')'
+  | '(' K_DELAYFILE error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid DELAYFILE format\n",
 	           sdf_parse_path, @2.first_line);
       }
@@ -396,7 +464,7 @@ cell
       { free($3);
 	if ($4) free($4);
       }
-  | '(' K_CELL error ')'
+  | '(' K_CELL error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Syntax error in CELL\n",
 		   sdf_parse_path, @2.first_line); }
   ;
@@ -413,7 +481,7 @@ cell_instance
       { $$ = strdup(""); }
   | '(' K_INSTANCE '*' ')'
       { $$ = 0; }
-  | '(' K_INSTANCE error ')'
+  | '(' K_INSTANCE error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed INSTANCE argument\n",
 		   sdf_parse_path, @2.first_line);
 	    $$ = strdup(""); }
@@ -426,13 +494,20 @@ timing_spec_list_opt
 
 timing_spec
   : '(' K_DELAY deltype_list ')'
-  | '(' K_DELAY error ')'
+  | '(' K_DELAY error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Syntax error in CELL DELAY SPEC\n",
 	           sdf_parse_path, @2.first_line); }
   | '(' K_TIMINGCHECK tchk_def_list ')'
-  | '(' K_TIMINGCHECK error ')'
+  | '(' K_TIMINGCHECK error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Syntax error in TIMINGCHECK SPEC\n",
 	           sdf_parse_path, @2.first_line); }
+    /* TIMINGENV and LABEL carry nothing a simulator back-annotates. */
+  | '(' IDENTIFIER
+      { sdf_unsupported($2, @2.first_line); free($2); SKIP_CONSTRUCT($1); }
+    ')'
+  | '(' error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Syntax error in CELL; entry skipped\n",
+	           sdf_parse_path, @1.first_line); }
   ;
 
 deltype_list
@@ -442,10 +517,16 @@ deltype_list
 
 deltype
   : '(' K_PATHPULSE input_output_path_opt rvalue rvalue_opt ')'
+      { sdf_pathpulse(false, $3.src, $3.dst, $4, $5, @2.first_line);
+	free($3.src); free($3.dst);
+      }
   | '(' K_PATHPULSEPERCENT input_output_path_opt rvalue rvalue_opt ')'
+      { sdf_pathpulse(true, $3.src, $3.dst, $4, $5, @2.first_line);
+	free($3.src); free($3.dst);
+      }
   | '(' K_ABSOLUTE { sdf_increment = false; } del_def_list ')'
   | '(' K_INCREMENT { sdf_increment = true; } del_def_list ')'
-  | '(' error ')'
+  | '(' error { SKIP_CONSTRUCT($1); } ')'
     { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed delay type\n",
 	         sdf_parse_path, @1.first_line); }
   ;
@@ -456,48 +537,43 @@ del_def_list
   ;
 
 del_def
-  : '(' K_IOPATH port_spec port_instance delval_list ')'
-      { sdf_iopath_delays($3.vpi_edge, $3.string_val, $4, &$5, @2.first_line);
+  : '(' K_IOPATH port_spec port_instance retain_list_opt delval_list ')'
+      { sdf_iopath_delays($3.vpi_edge, $3.string_val, $4, &$6, @2.first_line);
 	free($3.string_val);
 	free($4);
       }
-  | '(' K_IOPATH error ')'
+  | '(' K_IOPATH error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed IOPATH\n",
 	           sdf_parse_path, @2.first_line); }
   | '(' K_COND conditional_port_expr
-    '(' K_IOPATH port_spec port_instance delval_list ')' ')'
+    '(' K_IOPATH port_spec port_instance retain_list_opt delval_list ')' ')'
       { if ($3.key)
-            sdf_cond_iopath_delays($3.key, false, $6.vpi_edge, $6.string_val, $7, &$8, @2.first_line);
+            sdf_cond_iopath_delays($3.key, false, $6.vpi_edge, $6.string_val, $7, &$9, @2.first_line);
         else if (sdf_flag_warning) vpi_printf("SDF WARNING: %s:%d: "
                                              "COND not supported.\n",
                                              sdf_parse_path, @2.first_line);
         free($3.key); free($6.string_val); free($7);
       }
   | '(' K_COND QSTRING conditional_port_expr
-    '(' K_IOPATH port_spec port_instance delval_list ')' ')'
+    '(' K_IOPATH port_spec port_instance retain_list_opt delval_list ')' ')'
       { if ($4.key)
-            sdf_cond_iopath_delays($4.key, false, $7.vpi_edge, $7.string_val, $8, &$9, @2.first_line);
+            sdf_cond_iopath_delays($4.key, false, $7.vpi_edge, $7.string_val, $8, &$10, @2.first_line);
         else if (sdf_flag_warning) vpi_printf("SDF WARNING: %s:%d: "
                                              "COND not supported.\n",
                                              sdf_parse_path, @2.first_line);
         free($4.key); free($7.string_val); free($8); free($3);
       }
-  | '(' K_COND error ')'
+  | '(' K_COND error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed COND\n",
 	           sdf_parse_path, @2.first_line); }
-  | '(' K_CONDELSE '(' K_IOPATH port_spec port_instance delval_list ')' ')'
-      { if (sdf_increment)
-              vpi_printf("SDF WARNING: %s:%d: INCREMENT CONDELSE is not supported.\n",
-                         sdf_parse_path, @2.first_line);
-        else
-              sdf_cond_iopath_delays(0, true, $5.vpi_edge, $5.string_val, $6, &$7, @2.first_line);
+  | '(' K_CONDELSE '(' K_IOPATH port_spec port_instance retain_list_opt delval_list ')' ')'
+      { sdf_cond_iopath_delays(0, true, $5.vpi_edge, $5.string_val, $6, &$8, @2.first_line);
 	free($5.string_val);
 	free($6);
       }
-  | '(' K_CONDELSE error ')'
+  | '(' K_CONDELSE error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed CONDELSE\n",
 	           sdf_parse_path, @2.first_line); }
-  /* | '(' K_INTERCONNECT port_instance port_instance delval_list ')' */
   | '(' K_INTERCONNECT port_interconnect port_interconnect delval_list ')'
       { if (sdf_flag_inform) {
 	      vpi_printf("SDF INFO: %s:%d: INTERCONNECT with "
@@ -508,10 +584,44 @@ del_def
 	free($3.name);
 	free($4.name);
       }
-  | '(' K_INTERCONNECT error ')'
+  | '(' K_INTERCONNECT error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed INTERCONNECT\n",
 	           sdf_parse_path, @2.first_line);
       }
+  | '(' K_PORT port_interconnect delval_list ')'
+      { sdf_port_delays($3, &$4, sdf_increment, @2.first_line);
+	free($3.name);
+      }
+  | '(' K_PORT error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed PORT\n",
+	           sdf_parse_path, @2.first_line);
+      }
+  | '(' K_DEVICE delval_list ')'
+      { sdf_device_delays(0, &$3, @2.first_line); }
+  | '(' K_DEVICE port_instance delval_list ')'
+      { sdf_device_delays($3, &$4, @2.first_line);
+	free($3);
+      }
+  | '(' K_DEVICE error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed DEVICE\n",
+	           sdf_parse_path, @2.first_line);
+      }
+    /* NETDELAY, or anything a later SDF version adds. */
+  | '(' IDENTIFIER
+      { sdf_unsupported($2, @2.first_line); free($2); SKIP_CONSTRUCT($1); }
+    ')'
+  | '(' error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed delay entry; entry skipped\n",
+	           sdf_parse_path, @1.first_line);
+      }
+  ;
+
+  /* IEEE 1364-2005 Table 16-1: Verilog annotates the IOPATH delays and
+     ignores the RETAIN values. */
+retain_list_opt
+  : /* Empty */
+  | retain_list_opt '(' K_RETAIN delval_list ')'
+  | retain_list_opt '(' K_RETAIN error { SKIP_CONSTRUCT($2); } ')'
   ;
 
 tchk_def_list
@@ -531,7 +641,7 @@ tchk_def
         free($3.port.string_val); free($3.condition.name);
         free($4.port.string_val); free($4.condition.name);
       }
-  | '(' K_SETUPHOLD scalar_port_tchk scalar_port_tchk rvalue rvalue ')'
+  | '(' K_SETUPHOLD scalar_port_tchk scalar_port_tchk rvalue rvalue stamp_cond_list_opt ')'
       { sdf_setuphold_limits($3, $4, $5, $6, @2.first_line);
         free($3.port.string_val); free($3.condition.name);
         free($4.port.string_val); free($4.condition.name);
@@ -541,7 +651,7 @@ tchk_def
         free($3.port.string_val); free($3.condition.name);
         free($4.port.string_val); free($4.condition.name);
       }
-  | '(' K_RECREM scalar_port_tchk scalar_port_tchk rvalue rvalue ')'
+  | '(' K_RECREM scalar_port_tchk scalar_port_tchk rvalue rvalue stamp_cond_list_opt ')'
       { sdf_recrem_limits($3, $4, $5, $6, @2.first_line);
         free($3.port.string_val); free($3.condition.name);
         free($4.port.string_val); free($4.condition.name);
@@ -565,16 +675,68 @@ tchk_def
               sdf_period_limits($3, $4, @2.first_line);
         free($3.port.string_val); free($3.condition.name);
       }
+  | '(' K_SKEW scalar_port_tchk scalar_port_tchk rvalue ')'
+      { struct sdf_delay_s none = {0, 0.0};
+	sdf_skew_limits(vpiSkew, $3, $4, $5, none, @2.first_line);
+        free($3.port.string_val); free($3.condition.name);
+        free($4.port.string_val); free($4.condition.name);
+      }
+  | '(' K_BIDIRECTSKEW scalar_port_tchk scalar_port_tchk rvalue rvalue ')'
+      { sdf_skew_limits(vpiFullskew, $3, $4, $5, $6, @2.first_line);
+        free($3.port.string_val); free($3.condition.name);
+        free($4.port.string_val); free($4.condition.name);
+      }
+  | '(' K_NOCHANGE scalar_port_tchk scalar_port_tchk rvalue rvalue ')'
+      { sdf_skew_limits(vpiNoChange, $3, $4, $5, $6, @2.first_line);
+        free($3.port.string_val); free($3.condition.name);
+        free($4.port.string_val); free($4.condition.name);
+      }
+    /* Anything else not listed above. */
+  | '(' IDENTIFIER
+      { sdf_unsupported($2, @2.first_line); free($2); SKIP_CONSTRUCT($1); }
+    ')'
+  | '(' error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed timing check; entry skipped\n",
+	           sdf_parse_path, @1.first_line);
+      }
+  ;
+
+  /* The limits are annotated to the checks that match the two events. The
+     SCOND and CCOND qualifiers are not used to narrow that match. */
+stamp_cond_list_opt
+  : /* Empty */
+  | stamp_cond_list_opt '(' K_SCOND
+      { sdf_unsupported("SCOND", @3.first_line); SKIP_CONSTRUCT($2); }
+    ')'
+  | stamp_cond_list_opt '(' K_CCOND
+      { sdf_unsupported("CCOND", @3.first_line); SKIP_CONSTRUCT($2); }
+    ')'
   ;
 
 /* Retain raw escapes until the local-name/hierarchy check has run. */
 scalar_tchk_port_spec
-  : hierarchical_identifier
-      { $$.vpi_edge = vpiNoEdge; $$.string_val = local_condition_name($1); }
-  | cond_edge_start hierarchical_identifier ')'
+  : tchk_port_name
+      { $$.vpi_edge = vpiNoEdge; $$.string_val = $1; }
+  | cond_edge_start tchk_port_name ')'
       { $$.vpi_edge = $1;
         if ($1 == vpiNoEdge) { $$.string_val = 0; free($2); }
-        else $$.string_val = local_condition_name($2); }
+        else $$.string_val = $2; }
+  ;
+
+  /* A timing-check port is a local signal or one bit of a local vector. */
+tchk_port_name
+  : hierarchical_identifier
+      { $$ = local_condition_name($1); }
+  | hierarchical_identifier '[' INTEGER ']'
+      { char*name = local_condition_name($1);
+	if (name) {
+	      size_t len = strlen(name) + 32;
+	      name = realloc(name, len);
+	      snprintf(name + strlen(name), len - strlen(name), "[%lu]",
+		       (unsigned long)$3);
+	}
+	$$ = name;
+      }
   ;
 
 scalar_port_tchk
@@ -635,6 +797,10 @@ conditional_port_expr
   | scalar_constant
       { $$.kind = SDF_COND_CONSTANT; $$.key = 0; $$.value = $1; }
   | '(' conditional_port_expr ')' { $$ = $2; }
+  | '!' conditional_port_expr %prec UNARY { $$ = condition_unary($2); }
+  | '~' conditional_port_expr %prec UNARY { $$ = condition_unary($2); }
+  | conditional_port_expr '&' conditional_port_expr { $$ = condition_binary('a', $1, $3); }
+  | conditional_port_expr '|' conditional_port_expr { $$ = condition_binary('o', $1, $3); }
   | conditional_port_expr K_LAND conditional_port_expr { $$ = condition_binary('a', $1, $3); }
   | conditional_port_expr K_LOR conditional_port_expr { $$ = condition_binary('o', $1, $3); }
   | conditional_port_expr K_EQ conditional_port_expr { $$ = condition_binary('e', $1, $3); }
@@ -656,12 +822,12 @@ scalar_constant
   ;
 
 input_output_path_opt
-  : input_output_path
-  |
+  : input_output_path { $$ = $1; }
+  | { $$.src = 0; $$.dst = 0; }
   ;
 
 input_output_path
-  : port_instance port_instance
+  : port_instance port_instance { $$.src = $1; $$.dst = $2; }
   ;
 
 port_spec
@@ -676,7 +842,13 @@ port_instance
 port
   : hierarchical_identifier
       { $$ = unescape_identifier($1); }
-    /* | hierarchical_identifier '[' INTEGER ']' */
+  | hierarchical_identifier '[' INTEGER ']'
+      { char*name = unescape_identifier($1);
+	size_t len = strlen(name) + 32;
+	name = realloc(name, len);
+	snprintf(name + strlen(name), len - strlen(name), "[%lu]", (unsigned long)$3);
+	$$ = name;
+      }
   ;
 
 port_interconnect
@@ -708,35 +880,30 @@ edge_identifier
 
 delval_list
   : delval_list delval
-      { int idx;
-	$$.count = $1.count;
-	for (idx = 0 ; idx < $$.count ; idx += 1)
-	      $$.val[idx] = $1.val[idx];
-// Is this correct?
+      { $$ = $1;
 	if ($$.count < 12) {
-	      $$.val[$$.count] = $2;
-	      $$.count += 1;
+	      $$.val[$$.count] = $2.delay;
+	      $$.reject[$$.count] = $2.reject;
+	      $$.error[$$.count] = $2.error;
 	}
+	$$.count += 1;
       }
   | delval
       { $$.count = 1;
-	$$.val[0] = $1;
+	$$.val[0] = $1.delay;
+	$$.reject[0] = $1.reject;
+	$$.error[0] = $1.error;
       }
   ;
 
+  /* (delay r-limit) uses the one limit for both pulse limits. */
 delval
   : rvalue
-      { $$ = $1; }
+      { $$.delay = $1; $$.reject = no_value; $$.error = no_value; }
   | '(' rvalue rvalue ')'
-      { $$ = $2;
-	vpi_printf("SDF WARNING: %s:%d: Pulse rejection limits ignored\n",
-		   sdf_parse_path, @3.first_line);
-      }
+      { $$.delay = $2; $$.reject = $3; $$.error = $3; }
   | '(' rvalue rvalue rvalue ')'
-      { $$ = $2;
-	vpi_printf("SDF WARNING: %s:%d: Pulse rejection limits ignored\n",
-		   sdf_parse_path, @3.first_line);
-      }
+      { $$.delay = $2; $$.reject = $3; $$.error = $4; }
   ;
 
 rvalue_opt
@@ -814,7 +981,8 @@ signed_real_number
 
 %%
 
+/* Each error production reports the entry it skipped, with its line. */
 void yyerror(const char*msg)
 {
-      vpi_printf("SDF ERROR: %s: Too many errors: %s\n", sdf_parse_path, msg);
+      (void)msg;
 }

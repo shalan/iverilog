@@ -137,6 +137,99 @@ arguments to control aspects of SDF support.
 
   Print warnings and info messages.
 
+The delay entries of an SDF file are annotated as follows.
+
+* IOPATH, COND and CONDELSE
+
+  Module path delays, with 1, 2, 3, 6 or 12 values. A COND expression has
+  to name the condition the specify block uses. It can be a scalar signal, a
+  comparison of one with ``1'b0`` or ``1'b1``, and ``!``, ``~``, ``&&``,
+  ``||``, ``&`` and ``|`` of those. ``!`` and ``~`` are taken as the same
+  operator, and so are ``&&`` and ``&``, and ``||`` and ``|``; otherwise the
+  expression has to be written the way the specify block writes it.
+  RETAIN values are read and ignored.
+
+  An IOPATH entry without COND sets every path between its two pins,
+  conditional ones included. When a cell entry gives such an IOPATH twice
+  for the same pins, the second one replaces the first. Static timing tools
+  write files like that for cells with two timing arcs between the same
+  pins (the two senses of an XOR input, for example) when the library does
+  not name the arcs' conditions, and the result is that both arcs simulate
+  with the delay of the last one. The annotator counts these entries in a
+  warning at the end of the file and lists them with ``-sdf-warn``; the SDF
+  file has to give the arcs as COND entries for them to be kept apart.
+
+* INTERCONNECT and PORT
+
+  Both need the design to be compiled with ``-ginterconnect``. PORT is the
+  delay of a scalar input port from every source that drives it. An
+  absolute PORT value replaces what earlier INTERCONNECT entries gave the
+  same port, and an absolute INTERCONNECT value replaces an earlier PORT
+  value for its own source.
+
+* DEVICE
+
+  All module paths to the named output, or all module paths of the cell
+  when no output is named. Cells that have no module paths are not
+  annotated.
+
+* ABSOLUTE and INCREMENT
+
+  An INCREMENT value is added to the delay the object has at that point. A
+  sum below zero is used as zero.
+
+* PATHPULSE, PATHPULSEPERCENT and ``((delay) (r-limit) (e-limit))``
+
+  The pulse limits of a module path. A pulse on the path output that is
+  shorter than the reject limit is removed, and one shorter than the error
+  limit is shown as ``x``. Both limits default to the path delay, and a limit
+  above the delay acts as the delay. Limits given by SDF stay in force when
+  the delay is annotated again. PATHPULSEPERCENT is applied to the delays
+  the path has once the whole file is read. Pulse limits on INTERCONNECT and
+  PORT values are ignored.
+
+The timing check entries SETUP, HOLD, SETUPHOLD, RECOVERY, REMOVAL, RECREM,
+WIDTH, PERIOD, SKEW, BIDIRECTSKEW and NOCHANGE set the limits of the matching
+specify timing checks. SKEW matches ``$skew`` and ``$timeskew``, BIDIRECTSKEW
+``$fullskew`` and NOCHANGE ``$nochange``. A port without an index matches
+every bit of a vector terminal, and ``name[index]`` one bit.
+
+Entries that are not supported (NETDELAY, TIMINGENV, LABEL, the SCOND and
+CCOND qualifiers) and entries with a syntax
+error are skipped one at a time, and annotation goes on with the next entry.
+Syntax errors are always reported. Unsupported entries are counted in one
+warning at the end of the file and listed individually with ``-sdf-warn``.
+
+Timing Checks
+^^^^^^^^^^^^^
+
+Designs compiled with ``-gspecify`` run their specify timing checks. These
+arguments, given after the vvp file name like other extended arguments,
+control them at run time without recompiling.
+
+* +notimingchecks
+
+  Turn off all timing checks: no violation is reported and no notifier is
+  toggled. Path delays, including SDF back-annotated ones, are unaffected,
+  and so are the delayed terminals of ``$setuphold`` and ``$recrem``.
+
+* +no_notifier
+
+  Report violations but do not toggle notifiers, so that a violation does
+  not turn cell outputs to X.
+
+* +tchk_off=<scope>
+
+  Turn off the timing checks in the named instance and everything below it.
+  The name is a full hierarchical name such as ``tb.dut.u_sync.ff0``. This
+  is the usual treatment for the first stage of a synchronizer. The
+  argument can be repeated.
+
+* +tchk_off_file=<file>
+
+  Read instance names for ``+tchk_off`` from a file, one per line. Blank
+  lines and text after a ``#`` are ignored.
+
 Environment Variables
 ---------------------
 

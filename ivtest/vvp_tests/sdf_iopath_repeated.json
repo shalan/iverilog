@@ -1,0 +1,15 @@
+{
+    "type": "normal",
+    "source": "sdf_iopath_repeated.v",
+    "iverilog-args": [
+        "-g2012",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ],
+    "gold": "sdf_iopath_repeated",
+    "vvp-args-extended": [
+        "-sdf-warn"
+    ]
+}

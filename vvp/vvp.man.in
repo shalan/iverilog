@@ -154,6 +154,26 @@ to print information about the annotation.
 This is shorthand for \-sdf\-info \-sdf\-warn.
 
 .TP 8
+.B +notimingchecks
+Turn off all specify timing checks. No violation is reported and no
+notifier is toggled. Path delays are not affected.
+
+.TP 8
+.B +no_notifier
+Report timing check violations but do not toggle the notifiers, so that
+a violation does not turn cell outputs to X.
+
+.TP 8
+.B +tchk_off=\fIscope\fP
+Turn off the timing checks in the instance with this full hierarchical
+name and in everything below it. This argument can be repeated.
+
+.TP 8
+.B +tchk_off_file=\fIfile\fP
+Read instance names for \fB+tchk_off\fP from a file, one per line.
+Text after a # is a comment.
+
+.TP 8
 .B -compatible
 This extended argument enables improved compatibility with other
 simulators. At present this only affects the display format for

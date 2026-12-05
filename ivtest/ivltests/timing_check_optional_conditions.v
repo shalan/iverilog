@@ -25,12 +25,15 @@ module tb;
   initial begin
     clk = 0; d = 0; reset_b = 0;
     #1;
-    $shc_population("tb.u", 1); // Only the ordinary $setup is executable.
+    $shc_population("tb.u", 6); // The conditioned checks are executable too.
     #19 reset_b = 1;
     #1 d = 1;
     #3 clk = 1;
     #1;
-    if ({q, n_sh, n_rr, n_setup} !== 4'b1001) begin
+    // The posedge-D $setuphold and the $setup report the late data. Two of
+    // the $recrem declarations report the late reset release and toggle
+    // their shared notifier once each, back to its initial value.
+    if ({q, n_sh, n_rr, n_setup} !== 4'b1101) begin
       $display("FAILED sampling or timing notifier");
       $finish(0);
     end

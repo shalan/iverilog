@@ -1506,6 +1506,19 @@ void PRemoval::dump(std::ostream&out, unsigned ind) const
       out << ");" << endl;
 }
 
+void PSkewCheck::dump(std::ostream&out, unsigned ind) const
+{
+      static const char*const names[] = {"$skew", "$timeskew", "$fullskew", "$nochange"};
+      out << setw(ind) << "" << names[kind_] << "(";
+      dump_simple_timing_event(out, *reference_);
+      out << ", ";
+      dump_simple_timing_event(out, *data_);
+      out << ", " << *limit_;
+      if (limit2_) out << ", " << *limit2_;
+      if (notifier_) out << ", " << *notifier_;
+      out << ");" << endl;
+}
+
 void PRecRem::dump(std::ostream&out, unsigned ind) const
 {
 	    out << setw(ind) << "" << "recrem ";

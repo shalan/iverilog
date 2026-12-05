@@ -8,7 +8,7 @@ SDF ERROR: ivltests/period_sdf_cond_reject.sdf:9: Unable to match PERIOD posedge
 SDF ERROR: ivltests/period_sdf_cond_reject.sdf:10: Unable to match PERIOD posedge C in tb.u
 SDF ERROR: ivltests/period_sdf_cond_reject.sdf:11: Unable to match PERIOD negedge C in tb.u
 Timing violation: $period at 130 (module units), period=30 limit=40, ivltests/period_sdf_cond_reject.v:7, scope=tb.valid
-PULSE_CHANGE tb.valid.n 130 1
 PULSE_TCHK tb.valid.n 130
+PULSE_CHANGE tb.valid.n 130 1
 PASSED
 ivltests/period_sdf_cond_reject.v:20: $finish called at 160 (1ps)

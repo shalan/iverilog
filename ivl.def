@@ -247,6 +247,8 @@ ivl_recrem_data
 ivl_recrem_data_condition
 ivl_recrem_data_condition_kind
 ivl_recrem_data_edge
+ivl_recrem_delayed_data
+ivl_recrem_delayed_reference
 ivl_recrem_file
 ivl_recrem_lineno
 ivl_recrem_notifier
@@ -257,6 +259,10 @@ ivl_recrem_reference_condition_kind
 ivl_recrem_reference_edge
 ivl_recrem_removal_limit
 ivl_recrem_scope
+ivl_recrem_timecheck_condition
+ivl_recrem_timecheck_condition_kind
+ivl_recrem_timestamp_condition
+ivl_recrem_timestamp_condition_kind
 
 ivl_removal_data
 ivl_removal_data_condition
@@ -326,6 +332,8 @@ ivl_scope_setupholds
 ivl_scope_setups
 ivl_scope_sigs
 ivl_scope_sig
+ivl_scope_skew
+ivl_scope_skews
 ivl_scope_switch
 ivl_scope_switches
 ivl_scope_time_precision
@@ -366,6 +374,10 @@ ivl_setuphold_reference_condition_kind
 ivl_setuphold_reference_edge
 ivl_setuphold_scope
 ivl_setuphold_setup_limit
+ivl_setuphold_timecheck_condition
+ivl_setuphold_timecheck_condition_kind
+ivl_setuphold_timestamp_condition
+ivl_setuphold_timestamp_condition_kind
 
 ivl_signal_array_addr_swapped
 ivl_signal_array_base
@@ -400,6 +412,23 @@ ivl_signal_signed
 ivl_signal_type
 ivl_signal_width
 
+ivl_skew_data
+ivl_skew_data_condition
+ivl_skew_data_condition_kind
+ivl_skew_data_edge
+ivl_skew_event_based
+ivl_skew_file
+ivl_skew_kind
+ivl_skew_limit
+ivl_skew_limit2
+ivl_skew_lineno
+ivl_skew_notifier
+ivl_skew_reference
+ivl_skew_reference_condition
+ivl_skew_reference_condition_kind
+ivl_skew_reference_edge
+ivl_skew_remain_active
+ivl_skew_scope
 ivl_statement_type
 
 ivl_stmt_block_count
@@ -451,6 +480,7 @@ ivl_switch_scope
 ivl_switch_type
 ivl_switch_width
 
+ivl_tchk_group
 ivl_type_base
 ivl_type_element
 ivl_type_enumtype

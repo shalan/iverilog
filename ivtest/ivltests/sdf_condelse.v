@@ -33,7 +33,7 @@ module tb;
     $finish(0);
   end
   always @(q) if ($time > 90) begin
-    if ((seen==0 && q===1 && $time==107) || (seen==1 && q===0 && $time==219)) seen=seen+1;
+    if ((seen==0 && q===1 && $time==107) || (seen==1 && q===0 && $time==242)) seen=seen+1;
     else begin $display("FAILED delivery %0d %b",$time,q); $finish(1); end
   end
 endmodule

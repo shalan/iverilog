@@ -265,6 +265,29 @@ whether every intended SDF entry was annotated or every path was exercised.
 Separate annotation checks and receiving-event observations are needed for
 those claims.
 
+Input Port Delays
+-----------------
+
+``vpi_put_delays`` on the ``vpiPort`` handle of a scalar input port sets the
+delay of that port from every source that drives it, and ``vpi_get_delays``
+reads it back; a port that was never given a delay reads zero. The design has
+to be compiled with ``-ginterconnect``. The values use the time unit of the
+port's module, as for an interconnect path. SDF PORT annotation uses this
+interface. The port delay is in series with any interconnect path that ends at
+the port; ``vpi_iterate(vpiInterModPath, port)`` is an Icarus extension that
+returns the existing paths that end at the port.
+
+Module Path Pulse Limits
+------------------------
+
+``vpi_get_delays`` and ``vpi_put_delays`` on a ``vpiModPath`` handle honour the
+``pulsere_flag`` of ``s_vpi_delay``. When it is set, each delay in ``da`` is
+followed by its pulse reject limit and its pulse error limit, so the array
+holds three entries per delay. A path without explicit limits reports its
+delay for both. With ``vpiScaledRealTime``, a limit written as NaN is left as
+it is, which for a path without explicit limits means that the limit goes on
+following the delay.
+
 Scalar Module-Path Delay Devices
 --------------------------------
 

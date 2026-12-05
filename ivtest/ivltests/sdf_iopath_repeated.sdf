@@ -1,0 +1,16 @@
+(DELAYFILE (SDFVERSION "3.0") (DESIGN "top") (DIVIDER /) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "xcell") (INSTANCE u1)
+  (DELAY
+   (ABSOLUTE
+    (IOPATH A X (1.0) (2.0))
+    (IOPATH A X (3.0) (4.0))
+    (IOPATH B X (1.5) (2.5)))
+   (INCREMENT
+    (IOPATH B X (0.0) (0.0)))))
+ (CELL (CELLTYPE "xcell") (INSTANCE u2)
+  (DELAY
+   (ABSOLUTE
+    (COND !B (IOPATH A X (1.0) (2.0)))
+    (COND B (IOPATH A X (3.0) (4.0)))
+    (IOPATH B X (1.5) (2.5)))))
+)

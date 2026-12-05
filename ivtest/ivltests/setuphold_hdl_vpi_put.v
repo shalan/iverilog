@@ -16,8 +16,8 @@ $shc_population("tb.neg_hold", 1);
 $shc_population("tb.overflow", 1);
 $shc_watch("tb.a", "setuphold", "C", "posedge", "D", "any", 20, 20, 8, 8, "notifier", 1'b0, 2, 115, 120);
 $shc_watch("tb.b", "setuphold", "C", "posedge", "D", "any", 20, 20, 8, 8, "notifier", 1'b0, 2, 115, 120);
-$shc_watch("tb.neg_setup", "setuphold", "C", "posedge", "D", "any", 10, 10, 6, 6, "notifier", 1'b0, 1, 120);
-$shc_watch("tb.neg_hold", "setuphold", "C", "posedge", "D", "any", 10, 10, 6, 6, "notifier", 1'b0, 1, 120);
+$shc_watch("tb.neg_setup", "setuphold", "C", "posedge", "D", "any", -1, 0, 99, 99, "notifier", 1'b0, 1, 120);
+$shc_watch("tb.neg_hold", "setuphold", "C", "posedge", "D", "any", 99, 99, -1, 0, "notifier", 1'b0, 1, 115);
 $shc_watch("tb.overflow", "setuphold", "C", "posedge", "D", "any", 10, 10, 6, 6, "notifier", 1'b0, 1, 120);
 $shc_start; #149; $shc_finish; $finish; end
 endmodule

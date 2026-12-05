@@ -14,7 +14,7 @@ static PLI_INT32 audit(PLI_BYTE8*unused)
             delay.no_of_delays = 2;
             vpi_get_delays(path,&delay);
             int is_default = vpi_get(vpiModPathHasIfNone,path);
-            unsigned expected = is_default ? 19 : 7;
+            unsigned expected = is_default ? 42 : 7;
             if (vals[0].low != expected || vals[1].low != expected || vals[0].high || vals[1].high) {
                   vpi_printf("FAILED readback of %s path\n",is_default ? "default" : "conditional");
                   vpi_control(vpiFinish,1);

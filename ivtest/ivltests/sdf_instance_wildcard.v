@@ -54,11 +54,11 @@ module tb;
       end
     end
   endtask
-  always @(z0) arrival(z0,31,37);
+  always @(z0) arrival(z0,33,40);
   always @(y0) arrival(y0,6,6);
-  always @(z1) arrival(z1,41,43);
+  always @(z1) arrival(z1,43,46);
   always @(y1) arrival(y1,6,6);
-  always @(z2) arrival(z2,31,37);
+  always @(z2) arrival(z2,33,40);
   always @(y2) arrival(y2,6,6);
   always @(z3) arrival(z3,13,17);
   always @(y3) arrival(y3,0,0);

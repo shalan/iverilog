@@ -183,7 +183,8 @@ class vvp_fun_modpath  : public vvp_net_fun_t, private vvp_gen_event_s {
     private:
       virtual void run_run() override;
       void scalar_request_(vvp_bit4_t value, vvp_time64_t delay,
-                           vvp_time64_t reject_limit);
+                           vvp_time64_t reject_limit,
+                           vvp_time64_t error_limit);
       friend struct modpath_scalar_event;
       friend class modpath_delay_term;
 
@@ -218,9 +219,35 @@ class vvp_fun_modpath_src  : public vvp_net_fun_t {
       void get_delay12(vvp_time64_t out[12]) const;
       void put_delay12(const vvp_time64_t in[12]);
 
+	// Pulse limits (IEEE 1364-2005 14.7). A transition without an
+	// explicit limit uses its delay, and a limit above the delay acts
+	// as the delay. The error limit is never below the reject limit.
+      vvp_time64_t reject_limit(unsigned idx) const
+      {
+	    if (!(explicit_reject_ & (1U << idx)) || reject_[idx] > delay_[idx])
+		  return delay_[idx];
+	    return reject_[idx];
+      }
+      vvp_time64_t error_limit(unsigned idx) const
+      {
+	    vvp_time64_t use = delay_[idx];
+	    if ((explicit_error_ & (1U << idx)) && error_[idx] < use)
+		  use = error_[idx];
+	    vvp_time64_t low = reject_limit(idx);
+	    return use < low ? low : use;
+      }
+      void put_reject_limit(unsigned idx, vvp_time64_t val)
+      { reject_[idx] = val; explicit_reject_ |= 1U << idx; }
+      void put_error_limit(unsigned idx, vvp_time64_t val)
+      { error_[idx] = val; explicit_error_ |= 1U << idx; }
+
     private:
 	// FIXME: Needs to be a 12-value array
       vvp_time64_t delay_[12];
+      vvp_time64_t reject_[12];
+      vvp_time64_t error_[12];
+      unsigned explicit_reject_;
+      unsigned explicit_error_;
 	// Used by vvp_fun_modpath to keep a list of modpath_src objects.
       vvp_fun_modpath_src*next_;
 
@@ -266,6 +293,10 @@ class vvp_fun_intermodpath  : public vvp_net_fun_t, private vvp_gen_event_s {
       void get_delay12(vvp_time64_t out[12]) const;
       void get_delay_real12(double out[12]) const;
       void put_delay12(const vvp_time64_t in[12], const double real[12]);
+
+	// Start from the value its net already has. Used when the delay is
+	// placed on a net that is already driven (an input port delay).
+      void seed_scalar(vvp_bit4_t value);
 
     private:
       void run_run() override;

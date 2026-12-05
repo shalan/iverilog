@@ -1,2 +1,2 @@
-ivltests/recovery_hdl_selected_fail.v:7: error: $recovery reference must be an unselected local scalar signal.
+ivltests/recovery_hdl_selected_fail.v:7: error: $recovery reference select must be an in-range constant bit or part select of R.
 1 error(s) during elaboration.

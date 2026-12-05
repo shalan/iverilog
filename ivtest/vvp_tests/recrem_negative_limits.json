@@ -1,0 +1,11 @@
+{
+    "type": "normal",
+    "source": "recrem_negative_limits.v",
+    "iverilog-args": [
+        "-g2005",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ]
+}

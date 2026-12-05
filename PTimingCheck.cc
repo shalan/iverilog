@@ -54,6 +54,15 @@ PRemoval::PRemoval(event_t*reference, event_t*data, PExpr*limit,
 {
 }
 
+PSkewCheck::PSkewCheck(Kind kind, event_t*reference, event_t*data, PExpr*limit,
+                       PExpr*limit2, pform_name_t*notifier,
+                       PExpr*event_based_flag, PExpr*remain_active_flag)
+: kind_(kind), reference_(reference), data_(data), limit_(limit), limit2_(limit2),
+  notifier_(notifier), event_based_flag_(event_based_flag),
+  remain_active_flag_(remain_active_flag)
+{
+}
+
 PRecRem::PRecRem(event_t* reference_event,
       event_t* data_event,
       PExpr* setup_limit,

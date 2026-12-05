@@ -147,6 +147,28 @@ class PRemoval : public PTimingCheck {
       std::unique_ptr<pform_name_t> notifier_;
 };
 
+/* Parsed $skew, $timeskew, $fullskew or $nochange. The second limit is the
+ * data-first limit of $fullskew or the end edge offset of $nochange. */
+class PSkewCheck : public PTimingCheck {
+    public:
+      enum Kind { SKEW = 0, TIMESKEW = 1, FULLSKEW = 2, NOCHANGE = 3 };
+      PSkewCheck(Kind kind, event_t*reference, event_t*data, PExpr*limit,
+                 PExpr*limit2, pform_name_t*notifier, PExpr*event_based_flag,
+                 PExpr*remain_active_flag);
+      void elaborate(class Design*des, class NetScope*scope) const override;
+      void dump(std::ostream&out, unsigned ind) const override;
+
+    private:
+      Kind kind_;
+      std::unique_ptr<event_t> reference_;
+      std::unique_ptr<event_t> data_;
+      std::unique_ptr<PExpr> limit_;
+      std::unique_ptr<PExpr> limit2_;
+      std::unique_ptr<pform_name_t> notifier_;
+      std::unique_ptr<PExpr> event_based_flag_;
+      std::unique_ptr<PExpr> remain_active_flag_;
+};
+
 /*
 * The PRecRem is the parse of a $recrem timing check
 */

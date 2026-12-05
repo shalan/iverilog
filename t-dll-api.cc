@@ -2219,6 +2219,69 @@ extern "C" ivl_enumtype_t ivl_scope_enumerate(ivl_scope_t net, unsigned idx)
       return net->enumerations_[idx];
 }
 
+extern "C" unsigned ivl_scope_skews(ivl_scope_t net)
+{ assert(net); return net->skews_.size(); }
+
+extern "C" ivl_skew_t ivl_scope_skew(ivl_scope_t net, unsigned idx)
+{ assert(net && idx < net->skews_.size()); return net->skews_[idx]; }
+
+extern "C" ivl_scope_t ivl_skew_scope(ivl_skew_t check)
+{ assert(check); return check->scope; }
+
+extern "C" ivl_skew_kind_t ivl_skew_kind(ivl_skew_t check)
+{ assert(check); return check->kind; }
+
+extern "C" ivl_signal_t ivl_skew_reference(ivl_skew_t check)
+{ assert(check); return check->reference; }
+
+extern "C" ivl_signal_t ivl_skew_data(ivl_skew_t check)
+{ assert(check); return check->data; }
+
+extern "C" ivl_signal_t ivl_skew_notifier(ivl_skew_t check)
+{ assert(check); return check->notifier; }
+
+extern "C" ivl_signal_t ivl_skew_reference_condition(ivl_skew_t check)
+{ assert(check); return check->reference_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_skew_reference_condition_kind(ivl_skew_t check)
+{ assert(check); return check->reference_condition_kind; }
+
+extern "C" ivl_signal_t ivl_skew_data_condition(ivl_skew_t check)
+{ assert(check); return check->data_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_skew_data_condition_kind(ivl_skew_t check)
+{ assert(check); return check->data_condition_kind; }
+
+extern "C" int ivl_skew_reference_edge(ivl_skew_t check)
+{ assert(check); return check->reference_edge; }
+
+extern "C" int ivl_skew_data_edge(ivl_skew_t check)
+{ assert(check); return check->data_edge; }
+
+extern "C" double ivl_skew_limit(ivl_skew_t check)
+{ assert(check); return check->limit; }
+
+extern "C" double ivl_skew_limit2(ivl_skew_t check)
+{ assert(check); return check->limit2; }
+
+extern "C" int ivl_skew_event_based(ivl_skew_t check)
+{ assert(check); return check->event_based; }
+
+extern "C" int ivl_skew_remain_active(ivl_skew_t check)
+{ assert(check); return check->remain_active; }
+
+extern "C" const char*ivl_skew_file(ivl_skew_t check)
+{ assert(check); return check->file.str(); }
+
+extern "C" unsigned ivl_skew_lineno(ivl_skew_t check)
+{ assert(check); return check->lineno; }
+
+extern "C" unsigned ivl_tchk_group(const void*check)
+{
+      std::map<const void*, unsigned>::const_iterator cur = dll_tchk_groups.find(check);
+      return cur == dll_tchk_groups.end() ? 0 : cur->second;
+}
+
 extern "C" unsigned ivl_scope_setups(ivl_scope_t net)
 { assert(net); return net->setups_.size(); }
 
@@ -2446,6 +2509,24 @@ extern "C" double ivl_recrem_removal_limit(ivl_recrem_t check)
 
 extern "C" ivl_scope_t ivl_recrem_scope(ivl_recrem_t check)
 { assert(check); return check->scope; }
+
+extern "C" ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check)
+{ assert(check); return check->delayed_data; }
+
+extern "C" ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check)
+{ assert(check); return check->delayed_reference; }
+
+extern "C" ivl_signal_t ivl_recrem_timecheck_condition(ivl_recrem_t check)
+{ assert(check); return check->timecheck_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_recrem_timecheck_condition_kind(ivl_recrem_t check)
+{ assert(check); return check->timecheck_condition_kind; }
+
+extern "C" ivl_signal_t ivl_recrem_timestamp_condition(ivl_recrem_t check)
+{ assert(check); return check->timestamp_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_recrem_timestamp_condition_kind(ivl_recrem_t check)
+{ assert(check); return check->timestamp_condition_kind; }
 
 extern "C" unsigned ivl_scope_events(ivl_scope_t net)
 {
@@ -2799,6 +2880,18 @@ extern "C" ivl_scope_t ivl_setuphold_scope(ivl_setuphold_t check)
 
 extern "C" double ivl_setuphold_setup_limit(ivl_setuphold_t check)
 { assert(check); return check->setup_limit; }
+
+extern "C" ivl_signal_t ivl_setuphold_timecheck_condition(ivl_setuphold_t check)
+{ assert(check); return check->timecheck_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_setuphold_timecheck_condition_kind(ivl_setuphold_t check)
+{ assert(check); return check->timecheck_condition_kind; }
+
+extern "C" ivl_signal_t ivl_setuphold_timestamp_condition(ivl_setuphold_t check)
+{ assert(check); return check->timestamp_condition; }
+
+extern "C" ivl_tchk_cond_t ivl_setuphold_timestamp_condition_kind(ivl_setuphold_t check)
+{ assert(check); return check->timestamp_condition_kind; }
 
 extern "C" int ivl_signal_array_base(ivl_signal_t net)
 {

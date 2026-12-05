@@ -49,9 +49,24 @@ struct sdf_delay_s {
       double value;
 };
 
+/* One delay value with its optional pulse limits: (delay r-limit e-limit). */
+struct sdf_delval_s {
+      struct sdf_delay_s delay;
+      struct sdf_delay_s reject;
+      struct sdf_delay_s error;
+};
+
+/* The count can exceed 12 for a malformed list; only 12 entries are kept. */
 struct sdf_delval_list_s {
       int count;
       struct sdf_delay_s val[12];
+      struct sdf_delay_s reject[12];
+      struct sdf_delay_s error[12];
+};
+
+struct sdf_path_s {
+      char*src;
+      char*dst;
 };
 
 struct port_with_edge_s {
@@ -101,6 +116,33 @@ extern void sdf_interconnect_delays(struct interconnect_port_s port1,
                                     bool increment,
                                     const int sdf_lineno);
 
+/* PORT: the delay of an input port, from every source that drives it. */
+extern void sdf_port_delays(struct interconnect_port_s port,
+                            const struct sdf_delval_list_s*delval_list,
+                            bool increment, const int sdf_lineno);
+
+/* DEVICE: every module path to the named output, or to all outputs of the
+   cell when no port is named. */
+extern void sdf_device_delays(const char*port,
+                              const struct sdf_delval_list_s*delval_list,
+                              const int sdf_lineno);
+
+/* PATHPULSE and PATHPULSEPERCENT: the pulse limits of the paths from src to
+   dst, or of every path of the cell when no path is named. */
+extern void sdf_pathpulse(bool percent, const char*src, const char*dst,
+                          struct sdf_delay_s reject, struct sdf_delay_s error,
+                          const int sdf_lineno);
+
+/* Count an entry that is read and skipped because it is not supported. */
+extern void sdf_unsupported(const char*what, const int sdf_lineno);
+
+/* check_type is vpiSkew for (SKEW ...), vpiFullskew for (BIDIRECTSKEW ...)
+   and vpiNoChange for (NOCHANGE ...). The ports are in SDF order, which is
+   the order of the HDL check: reference event, then data event. */
+extern void sdf_skew_limits(int check_type, struct sdf_tchk_port_s reference,
+			    struct sdf_tchk_port_s data,
+			    struct sdf_delay_s first, struct sdf_delay_s second,
+			    int lineno);
 extern void sdf_width_limits(struct sdf_tchk_port_s reference,
                               struct sdf_delay_s limit, int lineno);
 extern void sdf_period_limits(struct sdf_tchk_port_s reference,

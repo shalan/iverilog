@@ -16,8 +16,8 @@ static int delays_match(vpiHandle obj, int count, unsigned first, unsigned secon
 static PLI_INT32 audit(PLI_BYTE8*unused)
 {
       const struct { const char*name; unsigned rise, fall, width; } cells[] = {
-            {"tb.dut.u",31,37,8}, {"tb.dut.v",41,43,9},
-            {"tb.dut.child.nested",31,37,8}, {"tb.dut.w",13,17,2},
+            {"tb.dut.u",33,40,8}, {"tb.dut.v",43,46,9},
+            {"tb.dut.child.nested",33,40,8}, {"tb.dut.w",13,17,2},
             {"tb.outside",3,5,2}
       };
       (void)unused;

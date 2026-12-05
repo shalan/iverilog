@@ -1,0 +1,12 @@
+{
+    "type": "normal",
+    "source": "tchk_vector_terminals.v",
+    "iverilog-args": [
+        "-g2012",
+        "-gspecify",
+        "-DSDF",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ]
+}

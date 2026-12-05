@@ -240,6 +240,8 @@ width_real ([0-9]+[.][0-9]*|[0-9]*[.][0-9]+)([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0
 ".timescale"    { return K_TIMESCALE; }
 ".tchk_delay"   { return K_TCHK_DELAY; }
 ".tchk_width"   { return K_TCHK_WIDTH; }
+".tchk_group"   { return K_TCHK_GROUP; }
+".tchk_skew"    { return K_TCHK_SKEW; }
 ".tchk_period"  { return K_TCHK_PERIOD; }
 ".tchk_setup"   { return K_TCHK_SETUP; }
 ".tchk_setuphold" { return K_TCHK_SETUPHOLD; }

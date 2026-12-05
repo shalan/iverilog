@@ -1,2 +1,2 @@
-ivltests/setuphold_hdl_hierarchy_fail.v:7: error: $setuphold data must be an unselected local scalar signal.
+ivltests/setuphold_hdl_hierarchy_fail.v:7: error: $setuphold data must be a local logic or bit signal, or a constant bit or part select of a local vector.
 1 error(s) during elaboration.

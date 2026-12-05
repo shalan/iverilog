@@ -356,7 +356,6 @@ hold_hdl_nonconstant_fail	vvp_tests/hold_hdl_nonconstant_fail.json
 hold_hdl_notifier		vvp_tests/hold_hdl_notifier.json
 hold_hdl_notifier_fail		vvp_tests/hold_hdl_notifier_fail.json
 hold_hdl_selected_fail		vvp_tests/hold_hdl_selected_fail.json
-hold_hdl_vector_fail		vvp_tests/hold_hdl_vector_fail.json
 implicit_cast14			vvp_tests/implicit_cast14.json
 implicit_cast15			vvp_tests/implicit_cast15.json
 implicit_cast16			vvp_tests/implicit_cast16.json
@@ -475,7 +474,6 @@ period_hdl_sdf_reject		vvp_tests/period_hdl_sdf_reject.json
 period_hdl_sdf_units		vvp_tests/period_hdl_sdf_units.json
 period_hdl_startup		vvp_tests/period_hdl_startup.json
 period_hdl_units		vvp_tests/period_hdl_units.json
-period_hdl_vector_fail		vvp_tests/period_hdl_vector_fail.json
 period_sdf_cond_reject		vvp_tests/period_sdf_cond_reject.json
 period_sdf_cond_select		vvp_tests/period_sdf_cond_select.json
 plusargs_dec_underscore		vvp_tests/plusargs_dec_underscore.json
@@ -557,7 +555,6 @@ recovery_hdl_nonconstant_fail	vvp_tests/recovery_hdl_nonconstant_fail.json
 recovery_hdl_notifier		vvp_tests/recovery_hdl_notifier.json
 recovery_hdl_notifier_fail	vvp_tests/recovery_hdl_notifier_fail.json
 recovery_hdl_selected_fail	vvp_tests/recovery_hdl_selected_fail.json
-recovery_hdl_vector_fail	vvp_tests/recovery_hdl_vector_fail.json
 recovery_removal_cond_aliases	vvp_tests/recovery_removal_cond_aliases.json
 recovery_removal_cond_condition_only	vvp_tests/recovery_removal_cond_condition_only.json
 recovery_removal_cond_crossed	vvp_tests/recovery_removal_cond_crossed.json
@@ -630,13 +627,12 @@ recrem_hdl_sdf_units		vvp_tests/recrem_hdl_sdf_units.json
 recrem_hdl_selected_fail	vvp_tests/recrem_hdl_selected_fail.json
 recrem_hdl_simultaneous		vvp_tests/recrem_hdl_simultaneous.json
 recrem_hdl_units		vvp_tests/recrem_hdl_units.json
-recrem_hdl_vector_data_fail	vvp_tests/recrem_hdl_vector_data_fail.json
-recrem_hdl_vector_reference_fail	vvp_tests/recrem_hdl_vector_reference_fail.json
 recrem_hdl_vpi_put		vvp_tests/recrem_hdl_vpi_put.json
 recrem_hdl_zero			vvp_tests/recrem_hdl_zero.json
 recrem_sdf_cond_cross		vvp_tests/recrem_sdf_cond_cross.json
 recrem_sdf_cond_escaped		vvp_tests/recrem_sdf_cond_escaped.json
 recrem_sdf_cond_exact		vvp_tests/recrem_sdf_cond_exact.json
+recrem_negative_limits	vvp_tests/recrem_negative_limits.json
 recrem_sdf_cond_reject		vvp_tests/recrem_sdf_cond_reject.json
 recrem_sdf_cond_select		vvp_tests/recrem_sdf_cond_select.json
 recrem_sdf_cond_wildcard	vvp_tests/recrem_sdf_cond_wildcard.json
@@ -652,7 +648,6 @@ removal_hdl_nonconstant_fail	vvp_tests/removal_hdl_nonconstant_fail.json
 removal_hdl_notifier		vvp_tests/removal_hdl_notifier.json
 removal_hdl_notifier_fail	vvp_tests/removal_hdl_notifier_fail.json
 removal_hdl_selected_fail	vvp_tests/removal_hdl_selected_fail.json
-removal_hdl_vector_fail		vvp_tests/removal_hdl_vector_fail.json
 repeat_one_break		vvp_tests/repeat_one_break.json
 repeat_one_break_nested		vvp_tests/repeat_one_break_nested.json
 repeat_one_continue		vvp_tests/repeat_one_continue.json
@@ -672,6 +667,7 @@ sdf_cond_expr_reject		vvp_tests/sdf_cond_expr_reject.json
 sdf_cond_expr_tree		vvp_tests/sdf_cond_expr_tree.json
 sdf_cond_expr_update		vvp_tests/sdf_cond_expr_update.json
 sdf_cond_multimatch		vvp_tests/sdf_cond_multimatch.json
+sdf_cond_not_and		vvp_tests/sdf_cond_not_and.json
 sdf_cond_or_grouping		vvp_tests/sdf_cond_or_grouping.json
 sdf_cond_or_identity		vvp_tests/sdf_cond_or_identity.json
 sdf_cond_or_reject		vvp_tests/sdf_cond_or_reject.json
@@ -683,6 +679,7 @@ sdf_cond_scalar_2state		vvp_tests/sdf_cond_scalar_2state.json
 sdf_cond_vlog95			vvp_tests/sdf_cond_vlog95.json
 sdf_condelse	vvp_tests/sdf_condelse.json
 sdf_condelse_no_default	vvp_tests/sdf_condelse_no_default.json
+sdf_device_retain		vvp_tests/sdf_device_retain.json
 sdf_escaped_generate		vvp_tests/sdf_escaped_generate.json
 sdf_escaped_instance		vvp_tests/sdf_escaped_instance.json
 sdf_escaped_instance_slash	vvp_tests/sdf_escaped_instance_slash.json
@@ -723,8 +720,13 @@ sdf_interconnect_scope_tail_us	vvp_tests/sdf_interconnect_scope_tail_us.json
 sdf_interconnect_scope_top_us	vvp_tests/sdf_interconnect_scope_top_us.json
 sdf_interconnect_scope_up_output	vvp_tests/sdf_interconnect_scope_up_output.json
 sdf_iopath_empty		vvp_tests/sdf_iopath_empty.json
+sdf_iopath_increment		vvp_tests/sdf_iopath_increment.json
+sdf_iopath_repeated		vvp_tests/sdf_iopath_repeated.json
 sdf_multidriver_readback	vvp_tests/sdf_multidriver_readback.json
 sdf_path_literal_brackets	vvp_tests/sdf_path_literal_brackets.json
+sdf_pathpulse		vvp_tests/sdf_pathpulse.json
+sdf_port		vvp_tests/sdf_port.json
+sdf_skip_unsupported		vvp_tests/sdf_skip_unsupported.json
 setup_cond_data_fail		vvp_tests/setup_cond_data_fail.json
 setup_cond_reference_fail	vvp_tests/setup_cond_reference_fail.json
 setup_hdl_boundaries		vvp_tests/setup_hdl_boundaries.json
@@ -736,7 +738,6 @@ setup_hdl_negative_limit_fail	vvp_tests/setup_hdl_negative_limit_fail.json
 setup_hdl_nonconstant_fail	vvp_tests/setup_hdl_nonconstant_fail.json
 setup_hdl_notifier_fail		vvp_tests/setup_hdl_notifier_fail.json
 setup_hdl_selected_fail		vvp_tests/setup_hdl_selected_fail.json
-setup_hdl_vector_fail		vvp_tests/setup_hdl_vector_fail.json
 setup_hold_cond_aliases		vvp_tests/setup_hold_cond_aliases.json
 setup_hold_cond_condition_only	vvp_tests/setup_hold_cond_condition_only.json
 setup_hold_cond_crossed		vvp_tests/setup_hold_cond_crossed.json
@@ -807,8 +808,6 @@ setuphold_hdl_sdf_units		vvp_tests/setuphold_hdl_sdf_units.json
 setuphold_hdl_selected_fail	vvp_tests/setuphold_hdl_selected_fail.json
 setuphold_hdl_simultaneous	vvp_tests/setuphold_hdl_simultaneous.json
 setuphold_hdl_units		vvp_tests/setuphold_hdl_units.json
-setuphold_hdl_vector_data_fail	vvp_tests/setuphold_hdl_vector_data_fail.json
-setuphold_hdl_vector_reference_fail	vvp_tests/setuphold_hdl_vector_reference_fail.json
 setuphold_hdl_vpi_put		vvp_tests/setuphold_hdl_vpi_put.json
 setuphold_hdl_zero		vvp_tests/setuphold_hdl_zero.json
 setuphold_sdf_cond_cross	vvp_tests/setuphold_sdf_cond_cross.json
@@ -820,6 +819,9 @@ setuphold_sdf_cond_wildcard	vvp_tests/setuphold_sdf_cond_wildcard.json
 setuphold_sdf_implicit_startup	vvp_tests/setuphold_sdf_implicit_startup.json
 setuphold_sdf_startup_negative_hold	vvp_tests/setuphold_sdf_startup_negative_hold.json
 setuphold_shared_delayed_data	vvp_tests/setuphold_shared_delayed_data.json
+setuphold_negative_limits	vvp_tests/setuphold_negative_limits.json
+setuphold_sdf_negative_any_order	vvp_tests/setuphold_sdf_negative_any_order.json
+setuphold_stamp_conditions	vvp_tests/setuphold_stamp_conditions.json
 sf_countbits_fail		vvp_tests/sf_countbits_fail.json
 sf_countones_fail		vvp_tests/sf_countones_fail.json
 sf_isunknown_fail		vvp_tests/sf_isunknown_fail.json
@@ -1559,6 +1561,17 @@ test_vams_math			vvp_tests/test_vams_math.json
 timeformat_neg_width		vvp_tests/timeformat_neg_width.json
 timing_check_delayed_signals	vvp_tests/timing_check_delayed_signals.json
 timing_check_optional_conditions	vvp_tests/timing_check_optional_conditions.json
+tchk_switches	vvp_tests/tchk_switches.json
+tchk_switches_no_notifier	vvp_tests/tchk_switches_no_notifier.json
+tchk_switches_notimingchecks	vvp_tests/tchk_switches_notimingchecks.json
+tchk_switches_off_file	vvp_tests/tchk_switches_off_file.json
+tchk_switches_off_scope	vvp_tests/tchk_switches_off_scope.json
+tchk_part_select_terminals	vvp_tests/tchk_part_select_terminals.json
+tchk_skew	vvp_tests/tchk_skew.json
+tchk_skew_flags	vvp_tests/tchk_skew_flags.json
+tchk_skew_sdf	vvp_tests/tchk_skew_sdf.json
+tchk_vector_terminals	vvp_tests/tchk_vector_terminals.json
+tchk_vector_terminals_sdf	vvp_tests/tchk_vector_terminals_sdf.json
 timing_delayed_bit	vvp_tests/timing_delayed_bit.json
 timing_delayed_bit_index_fail	vvp_tests/timing_delayed_bit_index_fail.json
 timing_delayed_bit_signed	vvp_tests/timing_delayed_bit_signed.json
@@ -1641,7 +1654,6 @@ width_hdl_sdf_units		vvp_tests/width_hdl_sdf_units.json
 width_hdl_startup		vvp_tests/width_hdl_startup.json
 width_hdl_threshold		vvp_tests/width_hdl_threshold.json
 width_hdl_units	vvp_tests/width_hdl_units.json
-width_hdl_vector_fail		vvp_tests/width_hdl_vector_fail.json
 width_sdf_cond_reject		vvp_tests/width_sdf_cond_reject.json
 width_sdf_cond_select		vvp_tests/width_sdf_cond_select.json
 wild_cmp_delay			vvp_tests/wild_cmp_delay.json

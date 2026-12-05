@@ -557,6 +557,9 @@ extern void compile_port_info( unsigned index, int vpi_port_type, unsigned width
  *   vpiIntVar -- 2-value logic
  *  -vpiLogic  -- 8-value (i.e. strength aware) logic
  */
+/* The next compile_net() makes a net that has a VPI object but is not
+ * listed in its scope (one bit of a timing-check terminal). */
+extern void compile_net_hidden(void);
 extern void compile_net(char*label, char*name, int msb, int lsb, bool vec_flag,
 			int vpi_type_code, bool signed_flag, bool local_flag,
 			unsigned argc, struct symb_s*argv);
@@ -597,7 +600,11 @@ extern void compile_tchk_recrem(unsigned file_idx, unsigned lineno,
                                    char* reference_condition = nullptr,
                                    uint64_t reference_condition_value = 1,
                                    char* data_condition = nullptr,
-                                   uint64_t data_condition_value = 1);
+                                   uint64_t data_condition_value = 1,
+                                   char* timestamp_condition = nullptr,
+                                   uint64_t timestamp_condition_value = 1,
+                                   char* timecheck_condition = nullptr,
+                                   uint64_t timecheck_condition_value = 1);
 
 // SETUPHOLD records preserve reference/data and setup/hold order.
 extern void compile_tchk_delay(char*label, struct symb_s source);
@@ -609,9 +616,22 @@ extern void compile_tchk_setuphold(unsigned file_idx, unsigned lineno,
                                    char* reference_condition = nullptr,
                                    uint64_t reference_condition_value = 1,
                                    char* data_condition = nullptr,
-                                   uint64_t data_condition_value = 1);
+                                   uint64_t data_condition_value = 1,
+                                   char* timestamp_condition = nullptr,
+                                   uint64_t timestamp_condition_value = 1,
+                                   char* timecheck_condition = nullptr,
+                                   uint64_t timecheck_condition_value = 1);
 
 // Standalone checks use normalized reference/data order.
+extern void compile_tchk_skew(unsigned file_idx, unsigned lineno, char* kind_text,
+                              char* reference_edge_text, struct symb_s reference,
+                              char* data_edge_text, struct symb_s data,
+                              double limit, double limit2, uint64_t flags,
+                              char* notifier,
+                              char* reference_condition, uint64_t reference_condition_mode,
+                              char* data_condition, uint64_t data_condition_mode);
+/* The next timing check belongs to this group of its scope. */
+extern void compile_tchk_group(unsigned long group);
 extern void compile_tchk_two_event(int kind, unsigned file_idx, unsigned lineno,
                                     char* reference_edge, struct symb_s reference,
                                     char* data_edge, struct symb_s data,

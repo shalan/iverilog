@@ -1,2 +1,5 @@
-Timing violation: $setup at 24 (module units), interval=3 limit=10, work/vlog95.v:87, scope=tb.u
+Timing violation: $setuphold setup at 24 (module units), interval=3 limit=10, work/vlog95.v:88, scope=tb.u
+Timing violation: $recrem recovery at 24 (module units), interval=4 limit=10, work/vlog95.v:87, scope=tb.u
+Timing violation: $recrem recovery at 24 (module units), interval=4 limit=10, work/vlog95.v:85, scope=tb.u
+Timing violation: $setup at 24 (module units), interval=3 limit=10, work/vlog95.v:84, scope=tb.u
 PASSED
