@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Make the IOPATH entries of an OpenSTA SDF file say which arc they are.
+
+OpenSTA writes one IOPATH per timing arc set. Where a cell has a
+positive-unate and a negative-unate arc set between the same two pins (XOR,
+XNOR, multiplexer select, adder sum) and the liberty has no sdf_cond, both
+come out as plain "(IOPATH A X ...)" entries. A simulator applies them in
+order, so every state of the cell gets the delay of the last one.
+
+The cell's Verilog model does tell the arcs apart: each conditional path has
+a polarity, "if (!B) (A +=> X)" and "if (B) (A -=> X)". This script reads
+
+  * the SDF file,
+  * the arc list written by sta_arc_senses.tcl in the same OpenSTA run
+    (which arc set is positive and which negative, with their delays), and
+  * the Verilog cell models,
+
+and replaces every repeated IOPATH with one "(COND <condition> (IOPATH ...))"
+per Verilog path of the same polarity. The entries are matched to the arcs
+by their delay values, not by their order.
+
+The disable arc of a tristate cell, which OpenSTA leaves out, is added by
+turning the two-value IOPATH of the enable pin into the six-value form
+(01 10 0z z1 1z z0). Skip that with --keep-tristate.
+
+Anything the script cannot resolve is left as it was and reported.
+
+    sdf_split_arcs.py design.sdf design.arcs cells.v [more.v ...] -o fixed.sdf
+
+The SDF file is expected in the layout OpenSTA writes: one entry per line.
+
+Distributed under the terms of the GNU General Public License, version 2
+or later, like the rest of this source tree (see COPYING).
+"""
+
+import argparse
+import itertools
+import re
+import sys
+from collections import defaultdict
+
+POLARITY = {"positive_unate": "+", "negative_unate": "-"}
+
+
+def read_models(files):
+    """module name -> {(source, destination): [(polarity, condition or None)]}"""
+    models = {}
+    module_re = re.compile(r"^\s*module\s+([\w$]+|\\\S+)", re.M)
+    path_re = re.compile(
+        r"(?:if\s*\((?P<cond>.*)\)\s*)?"          # if (<condition>)
+        r"\(\s*(?:(?:posedge|negedge)\s+)?(?P<src>[\w$]+)\s*"
+        r"(?P<pol>[+-]?)\s*[=*]>\s*\(?\s*(?P<dst>[\w$]+)[^=]*\)\s*=")
+    for name in files:
+        with open(name, encoding="utf-8", errors="replace") as fd:
+            text = fd.read()
+        # comments would confuse the statement split below
+        text = re.sub(r"//[^\n]*", "", text)
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        starts = [(m.start(), m.group(1)) for m in module_re.finditer(text)]
+        for index, (start, module) in enumerate(starts):
+            end = starts[index + 1][0] if index + 1 < len(starts) else len(text)
+            body = text[start:end]
+            paths = defaultdict(list)
+            for block in re.findall(r"\bspecify\b(.*?)\bendspecify\b", body, re.S):
+                for statement in block.split(";"):
+                    statement = " ".join(statement.split())
+                    if statement.startswith("ifnone"):
+                        continue
+                    m = path_re.match(statement)
+                    if not m:
+                        continue
+                    cond = m.group("cond")
+                    if cond is not None:
+                        cond = strip_parens(cond.strip())
+                    paths[(m.group("src"), m.group("dst"))].append(
+                        (m.group("pol"), cond))
+            # A library file often defines a cell several times under
+            # ifdefs. Keep the definition that has specify paths.
+            if paths or module not in models:
+                models[module] = dict(paths)
+    return models
+
+
+def strip_parens(text):
+    """Drop parentheses that enclose the whole expression."""
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, char in enumerate(text):
+            depth += char == "("
+            depth -= char == ")"
+            if depth == 0 and index < len(text) - 1:
+                return text
+        text = text[1:-1].strip()
+    return text
+
+
+def read_arcs(name):
+    """(instance, source, destination) -> [(role, sense, rise (min, max), fall (min, max))]"""
+    arcs = defaultdict(list)
+    with open(name, encoding="utf-8") as fd:
+        for line in fd:
+            fields = line.split()
+            if not fields or fields[0].startswith("#"):
+                continue
+            if len(fields) != 9:
+                sys.exit(f"{name}: unexpected line: {line.rstrip()}")
+            inst, src, dst, role, sense = fields[:5]
+            values = [float(v) for v in fields[5:]]
+            arcs[(unescape(inst), src, dst)].append(
+                (role, sense, (values[0], values[1]), (values[2], values[3])))
+    return arcs
+
+
+def unescape(name):
+    return name.replace("\\", "")
+
+
+TRIPLE_RE = re.compile(r"\(\s*([^()]*?)\s*\)")
+
+
+def parse_triple(text):
+    """'0.1::0.2' -> (min, max) as floats; None for an empty value."""
+    if not text:
+        return None
+    parts = text.split(":")
+    numbers = [float(p) for p in parts if p.strip()]
+    if not numbers:
+        return None
+    return (numbers[0], numbers[-1])
+
+
+def match_entries(entries, arcs, scale, tolerance):
+    """Pair each SDF entry with one arc by delay value.
+
+    entries: [[(min, max) or None, ...]] with rise and fall first.
+    Returns a list of arc indices, or None when no pairing fits or two
+    pairings fit equally well and would give different results.
+    """
+    def distance(values, arc):
+        total = 0.0
+        for value, wanted in zip(values[:2], arc[2:4]):
+            if value is None:
+                continue
+            for got, exact in zip(value, wanted):
+                error = abs(got - exact / scale)
+                if error > tolerance:
+                    return None
+                total += error
+        return total
+
+    best = None
+    tied = False
+    for order in itertools.permutations(range(len(arcs)), len(entries)):
+        total = 0.0
+        for values, arc_index in zip(entries, order):
+            d = distance(values, arcs[arc_index])
+            if d is None:
+                total = None
+                break
+            total += d
+        if total is None:
+            continue
+        if best is None or total < best[0] - 1e-12:
+            best, tied = (total, order), False
+        elif abs(total - best[0]) <= 1e-12:
+            # The same fit: harmless only if the senses come out the same.
+            if [arcs[i][1] for i in order] != [arcs[i][1] for i in best[1]]:
+                tied = True
+    if best is None or tied:
+        return None
+    return list(best[1])
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Split repeated IOPATH entries of an OpenSTA SDF file "
+                    "into COND entries, using the arc senses from OpenSTA "
+                    "and the conditions of the Verilog cell models.")
+    parser.add_argument("sdf")
+    parser.add_argument("arcs", help="file written by write_arc_senses")
+    parser.add_argument("verilog", nargs="+", help="Verilog cell models")
+    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("--keep-tristate", action="store_true",
+                        help="do not add tristate disable delays")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+
+    models = read_models(args.verilog)
+    arcs = read_arcs(args.arcs)
+    with open(args.sdf, encoding="utf-8") as fd:
+        lines = fd.read().split("\n")
+
+    scale = 1e-9
+    for line in lines[:40]:
+        m = re.match(r"\s*\(TIMESCALE\s+([\d.]+)\s*([munpf]?s)\s*\)", line)
+        if m:
+            unit = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9,
+                    "ps": 1e-12, "fs": 1e-15}[m.group(2)]
+            scale = float(m.group(1)) * unit
+    # OpenSTA prints three decimals.
+    tolerance = 0.0011
+
+    iopath_re = re.compile(r"^(\s*)\(IOPATH\s+(\S+)\s+(\S+)\s+(.*)\)\s*$")
+    out = []
+    counts = defaultdict(int)
+    problems = defaultdict(list)
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not re.match(r"\s*\(CELL\b", line):
+            out.append(line)
+            index += 1
+            continue
+        # one CELL entry: up to the next CELL or the end of the file
+        end = index + 1
+        while end < len(lines) and not re.match(r"\s*\(CELL\b", lines[end]):
+            end += 1
+        cell = lines[index:end]
+        index = end
+        text = "\n".join(cell)
+        m = re.search(r'\(CELLTYPE\s+"([^"]+)"\s*\)', text)
+        celltype = m.group(1) if m else None
+        m = re.search(r"\(INSTANCE\s*([^)]*)\)", text)
+        instance = unescape(m.group(1).strip()) if m else ""
+        model = models.get(celltype, {})
+
+        groups = defaultdict(list)       # (src, dst) -> [line number in cell]
+        for number, cline in enumerate(cell):
+            m = iopath_re.match(cline)
+            if m:
+                groups[(m.group(2), m.group(3))].append(number)
+
+        replace = {}                     # line number -> list of new lines
+        for (src, dst), numbers in groups.items():
+            known = arcs.get((instance, src, dst), [])
+            where = f"{instance} ({celltype}) {src} -> {dst}"
+            tristate = [a for a in known if a[0].startswith("tristate")]
+            if tristate:
+                if args.keep_tristate or len(numbers) != 1:
+                    continue
+                new = tristate_entry(cell[numbers[0]], iopath_re, tristate,
+                                     scale, tolerance)
+                if new is None:
+                    problems["tristate entry not understood"].append(where)
+                else:
+                    replace[numbers[0]] = [new]
+                    counts["tristate disable delays added"] += 1
+                continue
+            if len(numbers) < 2:
+                continue
+            counts["repeated pin pairs"] += 1
+            if len(known) < len(numbers):
+                problems["no arc senses for the instance"].append(where)
+                continue
+            declared = model.get((src, dst))
+            if not declared:
+                problems["no specify paths in the Verilog model"].append(where)
+                continue
+            if any(cond is None or pol == "" for pol, cond in declared):
+                problems["Verilog paths without condition or polarity"].append(where)
+                continue
+            entries = []
+            for number in numbers:
+                values = TRIPLE_RE.findall(iopath_re.match(cell[number]).group(4))
+                entries.append([parse_triple(v) for v in values])
+            order = match_entries(entries, known, scale, tolerance)
+            if order is None:
+                problems["delay values do not identify the arcs"].append(where)
+                continue
+            senses = [POLARITY.get(known[i][1]) for i in order]
+            if None in senses or len(set(senses)) != len(senses):
+                problems["arc senses are not one positive and one negative"].append(where)
+                continue
+            if not {pol for pol, _ in declared} <= set(senses):
+                problems["a Verilog path has no arc of its polarity"].append(where)
+                continue
+            for number, sense in zip(numbers, senses):
+                m = iopath_re.match(cell[number])
+                indent, values = m.group(1), m.group(4)
+                replace[number] = [
+                    f"{indent}(COND {cond} (IOPATH {src} {dst} {values}))"
+                    for pol, cond in declared if pol == sense]
+            counts["repeated pin pairs split"] += 1
+            if args.verbose:
+                print(f"split {where}: {' '.join(senses)}")
+
+        for number, cline in enumerate(cell):
+            out.extend(replace.get(number, [cline]))
+
+    with open(args.output, "w", encoding="utf-8") as fd:
+        fd.write("\n".join(out))
+
+    for key in ("repeated pin pairs", "repeated pin pairs split",
+                "tristate disable delays added"):
+        print(f"{counts[key]:6d} {key}")
+    for reason, places in problems.items():
+        print(f"{len(places):6d} left unchanged: {reason}")
+        for place in places[:5 if not args.verbose else None]:
+            print(f"         {place}")
+    return 1 if problems else 0
+
+
+def tristate_entry(line, iopath_re, tristate, scale, tolerance):
+    """(IOPATH TE Z (z1) (z0)) -> (IOPATH TE Z (z1) (z0) (0z) (z1) (1z) (z0))"""
+    m = iopath_re.match(line)
+    values = TRIPLE_RE.findall(m.group(4))
+    disable = [a for a in tristate if a[0] == "tristate_disable"]
+    enable = [a for a in tristate if a[0] == "tristate_enable"]
+    if len(values) != 2 or len(disable) != 1 or len(enable) != 1:
+        return None
+    entry = [parse_triple(v) for v in values]
+    if match_entries([entry], enable, scale, tolerance) is None:
+        return None
+
+    def triple(pair):
+        low, high = (v / scale for v in pair)
+        return f"({low:.3f}::{high:.3f})"
+
+    z1, z0 = (f"({v})" for v in values)
+    to_z_from_0 = triple(disable[0][2])
+    to_z_from_1 = triple(disable[0][3])
+    return (f"{m.group(1)}(IOPATH {m.group(2)} {m.group(3)} "
+            f"{z1} {z0} {to_z_from_0} {z1} {to_z_from_1} {z0})")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
