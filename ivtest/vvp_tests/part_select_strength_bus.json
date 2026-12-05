@@ -1,0 +1,13 @@
+{
+    "type": "normal",
+    "source": "part_select_strength_bus.v",
+    "iverilog-args": [
+        "-g2012",
+        "-s",
+        "tb"
+    ],
+    "vlog95": {
+        "__comment": "Generate scopes are not translated by vlog95",
+        "type": "CE"
+    }
+}

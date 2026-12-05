@@ -3835,9 +3835,35 @@ unsigned vvp_switch_strength_map[2][8] = {
 
 vvp_vector4_t reduce4(const vvp_vector8_t&that)
 {
-      vvp_vector4_t out (that.size());
-      for (unsigned idx = 0 ;  idx < out.size() ;  idx += 1)
-	    out.set_bit(idx, that.value(idx).value());
+      const unsigned size = that.size_;
+      vvp_vector4_t out (size);
+      if (size == 0) return out;
+
+      const unsigned BPW = vvp_vector4_t::BITS_PER_WORD;
+      const unsigned char*src = size <= sizeof(that.val_) ? that.val_ : that.ptr_;
+      unsigned long*abits = size > BPW ? out.abits_ptr_ : &out.abits_val_;
+      unsigned long*bbits = size > BPW ? out.bbits_ptr_ : &out.bbits_val_;
+
+	// Build the result a word at a time. A bit is Z when neither
+	// drive has a strength, 0 or 1 when the two value bits agree and
+	// X otherwise: the same as vvp_scalar_t::value().
+      for (unsigned base = 0 ;  base < size ;  base += BPW) {
+	    unsigned cnt = size - base;
+	    if (cnt > BPW) cnt = BPW;
+	    unsigned long aval = 0, bval = 0;
+	    for (unsigned idx = 0 ;  idx < cnt ;  idx += 1) {
+		  unsigned raw = src[base+idx];
+		  unsigned long hiz = (raw & 0x77) == 0;
+		  unsigned val = raw & 0x88;
+		  unsigned long is_x = !hiz & (val != 0) & (val != 0x88);
+		  aval |= (unsigned long)(!hiz & (val != 0)) << idx;
+		  bval |= (hiz | is_x) << idx;
+	    }
+	    unsigned long mask = cnt < BPW ? (1UL << cnt) - 1UL : ~0UL;
+	    unsigned wdx = base / BPW;
+	    abits[wdx] = (abits[wdx] & ~mask) | aval;
+	    bbits[wdx] = (bbits[wdx] & ~mask) | bval;
+      }
 
       return out;
 }

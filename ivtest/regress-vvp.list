@@ -442,6 +442,7 @@ parameter_port_empty_named_override_fail	vvp_tests/parameter_port_empty_named_ov
 parameter_port_empty_verilog_fail	vvp_tests/parameter_port_empty_verilog_fail.json
 parameter_port_state_named	vvp_tests/parameter_port_state_named.json
 parameter_type			vvp_tests/parameter_type.json
+part_select_strength_bus	vvp_tests/part_select_strength_bus.json
 partsel_invalid_idx1		vvp_tests/partsel_invalid_idx1.json
 partsel_invalid_idx2		vvp_tests/partsel_invalid_idx2.json
 partsel_invalid_idx3		vvp_tests/partsel_invalid_idx3.json

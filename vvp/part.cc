@@ -85,6 +85,32 @@ void vvp_fun_part_sa::recv_vec4_pv(vvp_net_ptr_t port, const vvp_vector4_t&bit,
       recv_vec4(port, tmp, 0);
 }
 
+/*
+ * A strength-aware source, such as a bus that is driven bit by bit, sends
+ * its whole value each time one bit changes. Convert only the selected
+ * bits: the select of a bus bit otherwise pays for the width of the bus.
+ */
+void vvp_fun_part_sa::recv_vec8(vvp_net_ptr_t port, const vvp_vector8_t&bit)
+{
+      if (base_ + wid_ > bit.size()) {
+	      // Bits beyond the source read as X: leave that to the
+	      // four-state select.
+	    recv_vec4(port, reduce4(bit), 0);
+	    return;
+      }
+
+      vvp_vector4_t tmp = reduce4(bit.subvalue(base_, wid_));
+      if (val_ .eeq( tmp ))
+	    return;
+
+      val_ = tmp;
+
+      if (net_ == 0) {
+	    net_ = port.ptr();
+	    schedule_functor(this);
+      }
+}
+
 void vvp_fun_part_sa::run_run()
 {
       vvp_net_t*ptr = net_;

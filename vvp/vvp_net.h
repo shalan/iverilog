@@ -242,6 +242,7 @@ extern unsigned long multiply_with_carry(unsigned long a, unsigned long b,
 class vvp_vector4_t {
 
       friend vvp_vector4_t operator ~(const vvp_vector4_t&that);
+      friend vvp_vector4_t reduce4(const class vvp_vector8_t&that);
       friend class vvp_vector4array_t;
       friend class vvp_vector4array_sa;
       friend class vvp_vector4array_aa;
@@ -924,6 +925,7 @@ extern std::ostream& operator<< (std::ostream&, vvp_scalar_t);
 class vvp_vector8_t {
 
       friend vvp_vector8_t part_expand(const vvp_vector8_t&, unsigned, unsigned);
+      friend vvp_vector4_t reduce4(const vvp_vector8_t&that);
 
     public:
       explicit vvp_vector8_t(unsigned size =0);
