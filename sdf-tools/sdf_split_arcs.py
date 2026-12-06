@@ -228,7 +228,9 @@ def main():
         groups = defaultdict(list)       # (src, dst) -> [line number in cell]
         for number, cline in enumerate(cell):
             m = iopath_re.match(cline)
-            if m:
+            # An IOPATH on the second line of a "(COND <condition>" entry
+            # closes that entry too. It has its condition; leave it alone.
+            if m and cline.count("(") == cline.count(")"):
                 groups[(m.group(2), m.group(3))].append(number)
 
         replace = {}                     # line number -> list of new lines

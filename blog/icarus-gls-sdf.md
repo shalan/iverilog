@@ -127,7 +127,7 @@ A simulator applies them in order, so the second replaces the first for every st
 SDF WARNING: dut.sdf: 34 IOPATH entries repeat the pins of an earlier entry of the same cell and replace it on every path between them (list them with the vvp flag -sdf-warn).
 ```
 
-The fix is to rewrite those entries with the conditions of the cell's Verilog model, which the fork can match:
+The fix is to give those entries the conditions of the cell's Verilog model, which the fork can match:
 
 ```text
 (COND B (IOPATH A X (0.437::0.437) (0.189::0.189)))
@@ -143,17 +143,13 @@ Delays of single cells, simulated against what OpenSTA reports for the same arc:
 | fa, A falls with B=0, CIN=1 | 0.700 ns | 0.570 ns | 0.700 ns |
 | mux2, S falls with A0=1, A1=0 | 0.365 ns | 0.272 ns | 0.365 ns |
 
-The rewrite is done by two small scripts in the [`sdf-tools`](https://github.com/shalan/iverilog/tree/master/sdf-tools) folder of the repository. The first is sourced in the OpenSTA run and lists which arc is which; the second rewrites the file:
-
-```text
-source sta_arc_senses.tcl
-write_sdf -divider / design.sdf
-write_arc_senses design.arcs
-```
+The [`sdf-tools`](https://github.com/shalan/iverilog/tree/master/sdf-tools) folder of the repository has scripts for two ways of getting there. The better one adds the conditions to a copy of the liberty file, once per library, so that OpenSTA writes them itself:
 
 ```bash
-sdf_split_arcs.py design.sdf design.arcs $R/verilog/sky130_fd_sc_hd.v -o fixed.sdf
+lib_add_sdf_cond.py -v $R/verilog/sky130_fd_sc_hd.v -o newlib $R/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
 ```
+
+The delay tables are copied unchanged, so the timing results of OpenSTA stay the same. The other way rewrites an SDF file that already exists. It also adds the turn-off delays of tristate cells, which OpenSTA leaves out whatever the liberty file says.
 
 The folder also has the netlist and testbench behind the table above.
 
