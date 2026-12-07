@@ -252,6 +252,54 @@ iverilog -g2012 -gspecify -s tb -o ram.vvp ram.v
 vvp -n ram.vvp
 ```
 
+## The whole flow with one command
+
+The steps above, and the SDF fixes of example 3, are tied together by a Makefile in [`sdf-tools/flow`](https://github.com/shalan/iverilog/tree/master/sdf-tools/flow). It takes a design from RTL to a gate-level simulation with timing and ends in a pass or a fail:
+
+1. write the copy of the liberty file with conditions (once per library),
+2. synthesize the RTL with yosys,
+3. have OpenSTA write the SDF file,
+4. add the turn-off delays of tristate cells,
+5. simulate the testbench with the SDF file,
+6. fail on a timing violation, an SDF error, or a testbench that does not print its pass line.
+
+With the fork's `iverilog` and `vvp` first on `PATH`, and the PDK under `~/.ciel` or named with `PDK_ROOT`, the folder's example, which is the design of example 2, runs like this:
+
+```bash
+cd sdf-tools/flow
+make PERIOD=2.9
+```
+
+```text
+[1] liberty file with conditions: build/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+[2] synthesis: build/dut_gl.v
+[3] SDF from OpenSTA: build/dut_gl.sta.sdf
+[4] tristate turn-off delays: build/dut_gl.sdf
+[5] simulation with SDF, PERIOD=2.9, -Tmax
+period=2.90 ns, 2000 cycles, 0 mismatches against RTL
+TEST PASSED
+design/tb.v:36: $finish called at 5805800 (1ps)
+timing violations: 0, SDF errors: 0, SDF warnings: 0, pass line: 1  (log: build/sim.log)
+PASSED
+```
+
+```bash
+make PERIOD=2.6
+```
+
+```text
+Timing violation: $setuphold setup at 206.7 (module units), interval=0.073 limit=0.083, sky130_fd_sc_hd.v:47295, scope=tb.gl._156_
+...
+timing violations: 10, SDF errors: 0, SDF warnings: 0, pass line: 0  (log: build/sim.log)
+FAILED
+```
+
+`make sta PERIOD=2.6` gives OpenSTA's view of the same clock: a worst setup slack of -0.27 ns, on the flop the simulation names first.
+
+Before each simulation the Makefile tests the simulator itself on a small flop model, and stops if a violation there does not turn the output to X. Without that test, a simulator that skips the flop checks would run the design, print `TEST PASSED`, and have checked nothing.
+
+For another design, set `TOP`, `RTL`, `TB`, `CLOCK` and `PERIOD`; the folder's README lists the variables and the three rules a testbench has to follow. The synthesis step is yosys alone, with no placement or routing, so the wire delays in the SDF file are zero. For a placed and routed design, bring the netlist and the parasitics from that flow and keep the other steps.
+
 ## What it does not do
 
 - `PORT` delays on vector ports, `DEVICE` on cells without specify paths, `NETDELAY`, and pulse limits on wires are not applied.
