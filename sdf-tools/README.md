@@ -86,6 +86,12 @@ With either fix, simulate with the new SDF file as usual:
         tb.v netlist.v primitives.v sky130_fd_sc_hd.v
     vvp -n sim.vvp
 
+## The whole flow
+
+`flow/` has a Makefile that runs all of this for a design: liberty file with
+conditions, synthesis with yosys, SDF from OpenSTA, tristate delays,
+simulation, and a pass or fail result. See `flow/README.md`.
+
 ## Example
 
 `example/` has a netlist with one instance of each kind of affected cell and
