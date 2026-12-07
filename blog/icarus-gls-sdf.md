@@ -153,6 +153,8 @@ The delay tables are copied unchanged, so the timing results of OpenSTA stay the
 
 The folder also has the netlist and testbench behind the table above.
 
+Both causes are reported to the projects that can remove them: the missing conditions in the library to the PDK's builders ([fossi-foundation/open-pdks#594](https://github.com/fossi-foundation/open-pdks/issues/594)), and the missing turn-off delays to OpenSTA ([parallaxsw/OpenSTA#596](https://github.com/parallaxsw/OpenSTA/issues/596)).
+
 ## Example 4: a memory model
 
 Macro models check whole buses. This is a compile error in the original (`$setup data must be a local scalar logic or bit signal`):
