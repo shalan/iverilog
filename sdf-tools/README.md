@@ -39,7 +39,11 @@ its polarity, with `when` and `sdf_cond` set and the delay tables unchanged.
 
 The new file has the name of the old one, in the folder given with `-o`;
 the input file is never changed. Several liberty files can be given at
-once. Read the new file in OpenSTA in place of the old one, and `write_sdf`
+once. With `--parens --sorted --no-comment` the result follows the style of
+the sky130 libraries that have these conditions already (`sky130_fd_sc_hs`
+and others): conditions as `"(!B)"`, the two attributes in alphabetical
+order among the others of the timing group, and no comment line added at
+the top of the file. Read the new file in OpenSTA in place of the old one, and `write_sdf`
 writes the conditions itself:
 
     (COND B
