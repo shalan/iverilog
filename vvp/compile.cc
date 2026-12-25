@@ -1046,6 +1046,26 @@ void compile_compiletf(struct __vpiSysTaskCall*obj)
 // and their separately named delayed terminals.
 static std::map<std::string,vvp_net_t*> timing_delays;
 
+// The other timing checks measure the raw terminals. They need the transport
+// of a terminal only to know its delay, if a combined check names it too.
+static std::vector<std::pair<vvp_fun_tchk_delay**,std::string> > timing_delay_users;
+
+static void use_timing_delay(vvp_fun_tchk_delay*&stream, const char*source)
+{
+      timing_delay_users.push_back(std::make_pair(&stream, std::string(source)));
+}
+
+static void link_timing_delay_users()
+{
+      for (const auto&cur : timing_delay_users) {
+            auto found = timing_delays.find(cur.second);
+            if (found != timing_delays.end())
+                  *cur.first = static_cast<vvp_fun_tchk_delay*>(found->second->fun);
+      }
+      timing_delay_users.clear();
+      timing_delay_users.shrink_to_fit();
+}
+
 static vvp_net_t* timing_delay(const char*source)
 {
       auto&stream = timing_delays[source];
@@ -1106,6 +1126,7 @@ void compile_cleanup(void)
       } while (nerrs && !last);
 
       compile_errors += nerrs;
+      link_timing_delay_users();
       timing_delays.clear();
 
       if (verbose_flag) {
@@ -2457,6 +2478,7 @@ void compile_tchk_width(unsigned file_idx, unsigned lineno, char* edge_nm,
       __vpiTchkWidth* obj = new __vpiTchkWidth(scope, file_idx, lineno, fun, condition_form);
       fun->vpi_tchk = obj;
       fun->group = group;
+      use_timing_delay(fun->stream, reference.text);
       input_connect(net, 0, strdup(reference.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
@@ -2493,6 +2515,7 @@ void compile_tchk_period(unsigned file_idx, unsigned lineno, char* edge_nm,
       __vpiTchkPeriod* obj = new __vpiTchkPeriod(scope, file_idx, lineno, fun, condition_form);
       fun->vpi_tchk = obj;
       fun->group = group;
+      use_timing_delay(fun->stream, reference.text);
       input_connect(net, 0, strdup(reference.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
       if (*notifier) compile_vpi_lookup(&obj->notifier_, notifier);
@@ -2556,6 +2579,8 @@ void compile_tchk_two_event(int kind, unsigned file_idx, unsigned lineno,
       obj->data_condition_mode_ = data_condition_mode;
       fun->vpi_tchk = obj;
       fun->group = group;
+      use_timing_delay(fun->stream[0], reference.text);
+      use_timing_delay(fun->stream[1], data.text);
       input_connect(net, 0, strdup(reference.text));
       input_connect(net, 1, strdup(data.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
@@ -2634,6 +2659,12 @@ void compile_tchk_skew(unsigned file_idx, unsigned lineno, char* kind_text,
       obj->data_condition_mode_ = data_condition_mode;
       fun->vpi_tchk = obj;
       fun->group = group;
+      if (group && !offsets) {
+            group->skews.push_back(fun);
+            group->skews_changed = true;
+      }
+      use_timing_delay(fun->stream[0], reference.text);
+      use_timing_delay(fun->stream[1], data.text);
       input_connect(net, 0, strdup(reference.text));
       input_connect(net, 1, strdup(data.text));
       compile_vpi_lookup(&obj->reference_, reference.text);
@@ -2675,7 +2706,7 @@ static void compile_tchk_window(const char*kind, unsigned file_idx, unsigned lin
           || timestamp_condition_value > 2 || timecheck_condition_value > 2
           || !vpip_tchk_delay_to_ticks(std::fabs(first_limit), scope, ticks[0])
           || !vpip_tchk_delay_to_ticks(std::fabs(second_limit), scope, ticks[1])
-          || ticks[0] > (vvp_time64_t)INT64_MAX || ticks[1] > (vvp_time64_t)INT64_MAX) {
+          || ticks[0] > (vvp_time64_t)FUN::max_limit || ticks[1] > (vvp_time64_t)FUN::max_limit) {
             char message[96];
             snprintf(message, sizeof message,
                      "invalid %s edge, condition mode or unrepresentable limit", kind);

@@ -526,7 +526,7 @@ static void tchk_window_put_delays(vvp_fun_tchk_window* fun, __vpiScope* scope,
                   }
                   vvp_time64_t ticks;
                   if (!vpip_tchk_delay_to_ticks(std::fabs(value), scope, ticks) ||
-                      ticks > (vvp_time64_t)INT64_MAX) {
+                      ticks > (vvp_time64_t)vvp_fun_tchk_window::max_limit) {
                         vpi_printf("VPI ERROR: invalid %s %s limit\n", kind,
                                    idx == 0 ? first : second);
                         return;
@@ -535,7 +535,7 @@ static void tchk_window_put_delays(vvp_fun_tchk_window* fun, __vpiScope* scope,
             } else if (delays->time_type == vpiSimTime) {
                   vvp_time64_t ticks = ((vvp_time64_t) delays->da[idx].high << 32)
                                      | delays->da[idx].low;
-                  if (ticks > (vvp_time64_t)INT64_MAX) return;
+                  if (ticks > (vvp_time64_t)vvp_fun_tchk_window::max_limit) return;
                   values[idx] = (int64_t)ticks;
             } else return;
       }

@@ -8972,6 +8972,22 @@ void PSkewCheck::elaborate(Design*des, NetScope*scope) const
       static const char*const names[] = {"$skew", "$timeskew", "$fullskew", "$nochange"};
       const char*kind = names[kind_];
       const bool offsets = kind_ == NOCHANGE;
+      // These four checks used to be accepted and ignored as a whole, so a
+      // form that is still unsupported must not stop a working design.
+      for (const PTimingCheck::event_t*event : {reference_.get(), data_.get()}) {
+            NetNet*condition;
+            ivl_tchk_cond_t condition_kind;
+            const char*what = nullptr;
+            if (!event->edges.empty() || (event->posedge && event->negedge))
+                  what = "an edge descriptor list";
+            else if (!timing_check_condition(scope, event->condition.get(), false,
+                                             condition, condition_kind))
+                  what = "this event condition";
+            if (!what) continue;
+            cerr << get_fileline() << ": warning: " << kind << " with " << what
+                 << " is not supported. The check is ignored." << endl;
+            return;
+      }
       timing_check_pair_t pair;
       if (!timing_check_pair(des, scope, *this, kind, *reference_, *data_,
                              notifier_.get(), pair)) return;
