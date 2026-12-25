@@ -213,15 +213,16 @@ ivl_scope_t dll_target::lookup_scope_(const NetScope*cur)
       return find_scope(des_, cur);
 }
 
-/*
- * This is a convenience function to locate an ivl_signal_t object
- * given the NetESignal that has the signal name.
- */
 ivl_signal_t dll_target::find_signal(ivl_design_s &des, const NetNet*net)
 {
       ivl_scope_t scop = find_scope(des, net->scope());
       assert(scop);
 
+      if (net->signal_index() != UINT_MAX)
+	    return ivl_scope_sig(scop, net->signal_index());
+
+	// Synthesis can replace a signal in the scope while a port
+	// still refers to the original net. Look it up by name.
       perm_string nname = net->name();
 
       for (unsigned idx = 0 ;  idx < scop->sigs_.size() ;  idx += 1) {
@@ -440,6 +441,7 @@ void dll_target::make_scope_parameters(ivl_scope_t scop, const NetScope*net)
 	    cur_par->basename = cur_pit->first;
 	    cur_par->local = cur_pit->second.local_flag ||
 			     !cur_pit->second.overridable;
+	    cur_par->is_specparam = cur_pit->second.is_specparam;
 	    cur_par->is_type = cur_pit->second.type_flag;
 
 	    if (cur_pit->second.ivl_type == 0) {
@@ -556,6 +558,7 @@ void dll_target::add_root(const NetScope *s)
       root_->attr  = fill_in_attributes(s);
       root_->is_auto = 0;
       root_->is_cell = s->is_cell();
+      root_->has_hierarchical_name = s->has_hierarchical_name();
       switch (s->type()) {
 	  case NetScope::PACKAGE:
 	    root_->type_ = IVL_SCT_PACKAGE;
@@ -836,7 +839,7 @@ bool dll_target::bufz(const NetBUFZ*net)
       struct ivl_net_logic_s *obj = new struct ivl_net_logic_s;
 
       assert(net->pin_count() == 2);
-      if (auto*source = net->timing_source()) obj->timing_source = find_signal(des_, source);
+      if (const auto*source = net->timing_source()) obj->timing_source = find_signal(des_, source);
 
       obj->type_ = net->transparent()? IVL_LO_BUFT : IVL_LO_BUFZ;
       obj->width_= net->width();
@@ -2497,6 +2500,7 @@ void dll_target::scope(const NetScope*net)
 	    scop->attr = fill_in_attributes(net);
 	    scop->is_auto = net->is_auto();
 	    scop->is_cell = net->is_cell();
+	    scop->has_hierarchical_name = net->has_hierarchical_name();
 
 	    switch (net->type()) {
 		case NetScope::PACKAGE:
@@ -2579,6 +2583,7 @@ void dll_target::signal(const NetNet*net)
       assert(obj->scope_);
       FILE_NAME(obj, net);
 
+      net->signal_index(ivl_scope_sigs(obj->scope_));
       obj->scope_->sigs_.push_back(obj);
 
 
@@ -3105,6 +3110,13 @@ bool dll_target::signal_paths(const NetNet*net)
 		  obj->path[ptr].sdf_condition_text = src->sdf_condition_text;
 		  obj->path[ptr].conditional = src->is_condit();
 		  obj->path[ptr].parallel = src->is_parallel();
+                  obj->path[ptr].scalar_source = src->scalar_sources[pin]
+                      ? find_signal(des_, src->scalar_sources[pin]) : nullptr;
+                  obj->path[ptr].selected_source = src->selected_source
+                      ? find_signal(des_, src->selected_source) : nullptr;
+                  obj->path[ptr].dst_selected = src->dst_selected;
+                  obj->path[ptr].src_index = src->src_index;
+                  obj->path[ptr].dst_index = src->dst_index;
 		  obj->path[ptr].posedge = src->is_posedge();
 		  obj->path[ptr].negedge = src->is_negedge();
 		  for (unsigned pe = 0 ;  pe < 12 ;  pe += 1) {

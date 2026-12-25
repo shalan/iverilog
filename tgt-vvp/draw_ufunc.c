@@ -69,7 +69,7 @@ int draw_eval_ref(ivl_expr_t expr)
 	    return 0;
 
 	  case IVL_EX_PROPERTY:
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", sig);
+	    draw_property_object_base(expr);
 	    assert(ivl_expr_property_idx(expr) >= 0);
 	    fprintf(vvp_out, "    %%ref/prop %d;\n",
 		    ivl_expr_property_idx(expr));
@@ -82,12 +82,52 @@ int draw_eval_ref(ivl_expr_t expr)
       }
 }
 
+/* Copy a bounded queue while the value is still on the stack. The
+   destination of an automatic call may be in a different context. */
+int draw_bounded_queue_copy(ivl_type_t type)
+{
+      ivl_type_t elem;
+      unsigned max_size;
+      const char*kind = "vec4";
+      unsigned wid = 0;
+
+      if (ivl_type_base(type) != IVL_VT_QUEUE)
+	    return 0;
+      max_size = ivl_type_queue_max(type);
+      if (!max_size)
+	    return 0;
+
+      elem = ivl_type_element(type);
+      switch (ivl_type_base(elem)) {
+	  case IVL_VT_REAL:   kind = "real"; break;
+	  case IVL_VT_STRING: kind = "string"; break;
+	  case IVL_VT_CLASS:  kind = "object"; break;
+	  default: wid = ivl_type_packed_width(elem); break;
+      }
+      fprintf(vvp_out, "    %%queue/copy %u, %u, \"%s\";\n", wid, max_size, kind);
+      return 1;
+}
+
 static void draw_eval_function_argument(ivl_signal_t port, ivl_expr_t expr)
 {
       ivl_variable_type_t dtype = ivl_signal_data_type(port);
 
       if (ivl_signal_port(port) == IVL_SIP_REF) {
 	    vvp_errors += draw_eval_ref(expr);
+	    return;
+      }
+	/* An output port gets nothing from the actual argument. */
+      if (ivl_signal_port(port) == IVL_SIP_OUTPUT)
+	    return;
+	/* The actual argument of an inout port is a variable, which
+	   is not resized to the port like an input argument. */
+      if (ivl_signal_port(port) == IVL_SIP_INOUT &&
+	  (dtype == IVL_VT_BOOL || dtype == IVL_VT_LOGIC)) {
+	    draw_eval_vec4(expr);
+	    if (ivl_expr_width(expr) != ivl_signal_width(port))
+		  fprintf(vvp_out, "    %%pad/%c %u;\n",
+			  ivl_expr_signed(expr) ? 's' : 'u',
+			  ivl_signal_width(port));
 	    return;
       }
       switch (dtype) {
@@ -109,8 +149,10 @@ static void draw_eval_function_argument(ivl_signal_t port, ivl_expr_t expr)
 	  case IVL_VT_QUEUE:
 	      /* Pass by value: the function gets its own copy. */
 	    vvp_errors += draw_eval_object(expr);
-	    fprintf(vvp_out, "    %%dup/obj;\n");
-	    fprintf(vvp_out, "    %%pop/obj 1, 1;\n");
+	    if (!draw_bounded_queue_copy(ivl_signal_net_type(port))) {
+		  fprintf(vvp_out, "    %%dup/obj;\n");
+		  fprintf(vvp_out, "    %%pop/obj 1, 1;\n");
+	    }
 	    break;
 	  default:
 	    fprintf(stderr, "XXXX function argument %s type=%d?!\n",
@@ -127,6 +169,8 @@ static void draw_send_function_argument(ivl_signal_t port, ivl_expr_t expr)
 	    fprintf(vvp_out, "    %%ref/bind v%p_0;\n", port);
 	    return;
       }
+      if (ivl_signal_port(port) == IVL_SIP_OUTPUT)
+	    return;
 
 	/* An unpacked array argument is a memory-to-memory copy rather than a
 	   value on the stack, so it is done here in the send pass, reading the
@@ -161,6 +205,90 @@ static void draw_send_function_argument(ivl_signal_t port, ivl_expr_t expr)
 		    ivl_signal_basename(port), dtype);
 	    assert(0);
       }
+}
+
+/*
+ * Copy the value of an output or inout port of a function that has just
+ * returned to the actual argument, which the elaboration has checked to
+ * be a variable or a word of an unpacked array. The value is on top of
+ * the stack for its type, and the stores pop it, so the result of the
+ * function stays where it is.
+ */
+static void draw_copy_out_argument(ivl_signal_t port, ivl_expr_t expr)
+{
+      ivl_signal_t sig;
+      int word_ix = 0;
+      int is_ret;
+
+      assert(ivl_expr_type(expr) == IVL_EX_SIGNAL);
+      sig = ivl_expr_signal(expr);
+      is_ret = signal_is_return_value(sig);
+
+      switch (ivl_signal_data_type(port)) {
+	  case IVL_VT_BOOL:
+	  case IVL_VT_LOGIC:
+	    fprintf(vvp_out, "    %%load/vec4 v%p_0;\n", port);
+	    if (ivl_signal_width(port) != ivl_signal_width(sig))
+		  fprintf(vvp_out, "    %%pad/%c %u;\n",
+			  ivl_signal_signed(port) ? 's' : 'u',
+			  ivl_signal_width(sig));
+	    break;
+	  case IVL_VT_REAL:
+	    fprintf(vvp_out, "    %%load/real v%p_0;\n", port);
+	    break;
+	  case IVL_VT_STRING:
+	    fprintf(vvp_out, "    %%load/str v%p_0;\n", port);
+	    break;
+	  default:
+	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", port);
+	    draw_bounded_queue_copy(ivl_signal_net_type(sig));
+	    break;
+      }
+
+      if (ivl_signal_dimensions(sig) > 0) {
+	    word_ix = allocate_word();
+	    draw_eval_expr_into_integer(ivl_expr_oper1(expr), word_ix);
+      }
+
+      switch (ivl_signal_data_type(sig)) {
+	  case IVL_VT_BOOL:
+	  case IVL_VT_LOGIC:
+	    if (word_ix)
+		  fprintf(vvp_out, "    %%store/vec4a v%p, %d, 0;\n",
+			  sig, word_ix);
+	    else if (is_ret)
+		  fprintf(vvp_out, "    %%ret/vec4 0, 0, %u;\n",
+			  ivl_signal_width(sig));
+	    else
+		  fprintf(vvp_out, "    %%store/vec4 v%p_0, 0, %u;\n",
+			  sig, ivl_signal_width(sig));
+	    break;
+	  case IVL_VT_REAL:
+	    if (word_ix)
+		  fprintf(vvp_out, "    %%store/reala v%p, %d;\n", sig, word_ix);
+	    else if (is_ret)
+		  fprintf(vvp_out, "    %%ret/real 0;\n");
+	    else
+		  fprintf(vvp_out, "    %%store/real v%p_0;\n", sig);
+	    break;
+	  case IVL_VT_STRING:
+	    if (word_ix)
+		  fprintf(vvp_out, "    %%store/stra v%p, %d;\n", sig, word_ix);
+	    else if (is_ret)
+		  fprintf(vvp_out, "    %%ret/str 0;\n");
+	    else
+		  fprintf(vvp_out, "    %%store/str v%p_0;\n", sig);
+	    break;
+	  default:
+	    if (word_ix)
+		  fprintf(vvp_out, "    %%store/obja v%p, %d;\n", sig, word_ix);
+	    else
+		  fprintf(vvp_out, "    %%store/obj v%p_0;\n", sig);
+	    break;
+      }
+
+      if (word_ix)
+	    clr_word(word_ix);
 }
 
 static void draw_ufunc_preamble(ivl_expr_t expr)
@@ -234,6 +362,17 @@ static void draw_ufunc_preamble(ivl_expr_t expr)
 static void draw_ufunc_epilogue(ivl_expr_t expr)
 {
       ivl_scope_t def = ivl_expr_def(expr);
+      unsigned idx;
+
+	/* Copy the output and inout ports to the actual arguments. This
+	   reads the variables of the function, so it is done before an
+	   automatic function frees them. */
+      for (idx = 0 ;  idx < ivl_expr_parms(expr) ;  idx += 1) {
+	    ivl_signal_t port = ivl_scope_port(def, idx+1);
+	    if (ivl_signal_port(port) == IVL_SIP_OUTPUT ||
+		ivl_signal_port(port) == IVL_SIP_INOUT)
+		  draw_copy_out_argument(port, ivl_expr_parm(expr, idx));
+      }
 
         /* If this is an automatic function, free the local storage. */
       if (ivl_scope_is_auto(def)) {
@@ -361,6 +500,15 @@ int draw_virtual_adapter(ivl_scope_t root, ivl_scope_t impl)
 		  fprintf(vvp_out, "    %%callf/obj TD_%p, S_%p;\n", impl, impl);
 		  draw_virtual_copy(iret, rret);
 		  break;
+	    }
+	      /* The result is already returned, and copying a port does
+		 not touch the stacks. */
+	    for (idx = first ; idx < ivl_scope_ports(root) ; idx += 1) {
+		  ivl_signal_t from = ivl_scope_port(impl, idx);
+		  ivl_signal_t to = ivl_scope_port(root, idx);
+		  if (ivl_signal_port(to) == IVL_SIP_OUTPUT ||
+		      ivl_signal_port(to) == IVL_SIP_INOUT)
+			draw_virtual_copy(from, to);
 	    }
       }
 

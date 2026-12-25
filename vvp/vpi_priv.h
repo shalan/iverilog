@@ -450,7 +450,7 @@ class vpiPortInfo  : public __vpiHandle {
                     int vpi_direction,
                     unsigned width,
                     const char *name,
-                    char* buffer );
+                    char* buffer, bool ascending, int right );
       ~vpiPortInfo() override;
 
       int get_type_code(void) const override { return vpiPort; }
@@ -468,6 +468,7 @@ class vpiPortInfo  : public __vpiHandle {
       void vpi_get_delays(p_vpi_delay del) override;
       void vpi_put_delays(p_vpi_delay del) override;
 
+      vpiHandle vpi_index(int idx) override;
       std::vector<vpiPortBitInfo*> port_bits_;
 	// Present once the port has been given a delay.
       class vvp_fun_intermodpath*delay_fun = nullptr;
@@ -477,6 +478,8 @@ class vpiPortInfo  : public __vpiHandle {
       unsigned  index_;
       int       direction_;
       unsigned  width_;
+      bool ascending_;
+      int right_;
       const char *name_;
       vvp_net_t *ref_;
 };
@@ -611,8 +614,6 @@ struct __vpiInterModPath : public __vpiHandle {
 
       __vpiScope   *scope ;
 
-      class vvp_fun_intermodpath*intermodpath;
-
       vvp_net_t *net;
 
       vpiPortInfo* port1;
@@ -641,6 +642,10 @@ extern vpiHandle vpip_make_intermodpath_iterator(void);
 extern vpiHandle vpip_make_intermodpath_iterator(const vpiPortInfo*load);
 extern void vpip_port_get_delays(vpiPortInfo*port, p_vpi_delay delays);
 extern void vpip_port_put_delays(vpiPortInfo*port, p_vpi_delay delays);
+/* Handle a direct packed connection or an indexed connection through one
+ * static part select. Report disconnected bit pairs before inserting a delay. */
+extern bool vpip_direct_intermodpath(vpiPortInfo*source, vpiPortInfo*receiver,
+                                     bool indexed, unsigned from, unsigned to, vpiHandle&result);
 
 /* Unconditional timing checks and their borrowed signal terminals. */
 class vvp_fun_tchk_width;
@@ -954,6 +959,8 @@ class __vpiStringVar : public __vpiBaseVar {
 
       int get_type_code(void) const override;
       int vpi_get(int code) override;
+      char* vpi_get_str(int code) override;
+      vpiHandle vpi_handle(int code) override;
       void vpi_get_value(p_vpi_value val) override;
       vpiHandle vpi_put_value(p_vpi_value val, int flags) override;
 };
@@ -1043,7 +1050,7 @@ struct __vpiArray : public __vpiArrayBase, public __vpiHandle {
 
       void alias_word(unsigned long addr, vpiHandle word, int msb, int lsb);
       void attach_word(unsigned addr, vpiHandle word);
-      void word_change(unsigned long addr);
+      void word_change(unsigned long addr, bool changed = true);
 
       const char*name; /* Permanently allocated string */
       __vpiDecConst first_addr;

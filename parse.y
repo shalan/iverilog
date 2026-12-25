@@ -401,6 +401,15 @@ static void append_hierarchy_identifier_component(
       if (components)
 	    validate_hierarchy_index_components(*components);
 
+      if (!path.empty()) {
+            for (auto scope = pform_peek_scope(); scope;
+                 scope = scope->parent_scope()) {
+                  if (auto mod = dynamic_cast<Module*>(scope)) {
+                        mod->has_hierarchical_name = true;
+                        break;
+                  }
+            }
+      }
       append_identifier_component(path, name, components);
 }
 
@@ -422,6 +431,21 @@ make_dimensions(std::list<index_component_t> *components)
 		  dimensions->push_back(pform_range_t(nullptr, nullptr));
 		  break;
 		case index_component_t::SEL_BIT:
+		  if (dynamic_cast<PEAssocDimension*>(component.msb)) {
+			index_component_requires_sv(component,
+					"Associative array declaration");
+			dimensions->push_back(pform_range_t(component.msb,
+							 nullptr));
+			break;
+		  }
+		  if (dynamic_cast<PETypename*>(component.msb)) {
+			index_component_requires_sv(component,
+					"Associative array declaration");
+			PEAssocDimension*tmp = new PEAssocDimension(component.msb);
+			tmp->set_line(component);
+			dimensions->push_back(pform_range_t(tmp, nullptr));
+			break;
+		  }
 		  if (!gn_system_verilog()) {
 			warn_count += 1;
 			cerr << component.get_fileline()
@@ -1363,7 +1387,7 @@ Module::port_t *module_declare_interface_port(const YYLTYPE&loc, char *type,
 %token K_timer K_transition K_units K_white_noise K_wreal
 %token K_zi_nd K_zi_np K_zi_zd K_zi_zp
 
-%type <flag>    from_exclude
+%type <flag>    from_exclude stream_operator
 %type <number>  number pos_neg_number
 %type <flag>    signing unsigned_signed_opt signed_unsigned_opt
 %type <flag>    import_export union_soft_opt
@@ -1511,7 +1535,7 @@ Module::port_t *module_declare_interface_port(const YYLTYPE&loc, char *type,
 %type <join_keyword> join_keyword
 
 %type <letter> spec_polarity
-%type <perm_strings>  specify_path_identifiers
+%type <pform_name>   specify_path_identifiers
 
 %type <specpath> specify_simple_path specify_simple_path_decl
 %type <specpath> specify_edge_path specify_edge_path_decl
@@ -1775,6 +1799,14 @@ class_item /* IEEE1800-2005: A.1.8 */
 
   | K_const class_item_qualifier_opt list_of_variable_decl_assignments_with_type ';'
       { pform_class_property(@1, $2 | property_qualifier_t::make_const(), $3.type, $3.decl_assignments); }
+
+  | property_qualifier_list K_const K_static_opt list_of_variable_decl_assignments_with_type ';'
+      { if ($1.test_rand() || $1.test_randc())
+          yyerror(@2, "error: Class property cannot be both random and const.");
+        property_qualifier_t qual = $1 | property_qualifier_t::make_const();
+        if ($3) qual = qual | property_qualifier_t::make_static();
+        pform_class_property(@2, qual, $4.type, $4.decl_assignments);
+      }
 
   | virtual_interface_type list_of_variable_decl_assignments ';'
       { pform_class_property(@1, property_qualifier_t::make_none(), $1, $2); }
@@ -2084,6 +2116,13 @@ package_scope
       { lex_in_package_scope($1);
         $$ = $1;
       }
+  ;
+
+/* The package scope ends before the argument/with expressions, which are
+   parsed in the caller's lexical scope. */
+package_scope_end
+  : /* empty */
+      { lex_in_package_scope(0); }
   ;
 
   // Type identifiers with and without attached packed dimensions.
@@ -2798,6 +2837,18 @@ foreach_array_identifier
 	$$ = pform_new_ident(@1, name);
 	delete[]$1;
       }
+  | package_scope IDENTIFIER
+      { lex_in_package_scope(0);
+	pform_name_t name = { name_component_t(lex_strings.make($2)) };
+	$$ = static_cast<PEIdent*>(pform_package_ident(@2, $1, &name));
+	delete[]$2;
+      }
+  | class_scope IDENTIFIER
+      { auto name = new pform_name_t;
+	name->emplace_back(lex_strings.make($2));
+	$$ = static_cast<PEIdent*>(pform_class_scope_ident(@2, $1, name));
+	delete[]$2;
+      }
   ;
 
 foreach_statement
@@ -3346,29 +3397,28 @@ statement_or_null /* IEEE1800-2005: A.6.4 */
       }
   ;
 
-stream_expression
-  : expression
-  ;
-
-stream_expression_list
-  : stream_expression_list ',' stream_expression
-  | stream_expression
-  ;
-
 stream_operator
-  : K_LS
-  | K_RS
+  : K_LS { $$ = true; }
+  | K_RS { $$ = false; }
   ;
+
+  /* The optional slice size is a constant expression or a type. The
+     elaborator sorts that out. */
 
 streaming_concatenation /* IEEE1800-2005: A.8.1 */
-  : '{' stream_operator '{' stream_expression_list '}' '}'
-      { /* streaming concatenation is a SystemVerilog thing. */
-	if (pform_requires_sv(@2, "Streaming concatenation")) {
-	      yyerror(@2, "sorry: Streaming concatenation not supported.");
-	      $$ = 0;
-	} else {
-	      $$ = 0;
-	}
+  : '{' stream_operator '{' expression_list_proper '}' '}'
+      { PEStreamingConcat*tmp = new PEStreamingConcat($2, nullptr, *$4);
+	FILE_NAME(tmp, @1);
+	delete $4;
+	pform_requires_sv(@1, "Streaming concatenation");
+	$$ = tmp;
+      }
+  | '{' stream_operator expression '{' expression_list_proper '}' '}'
+      { PEStreamingConcat*tmp = new PEStreamingConcat($2, $3, *$5);
+	FILE_NAME(tmp, @1);
+	delete $5;
+	pform_requires_sv(@1, "Streaming concatenation");
+	$$ = tmp;
       }
   ;
 
@@ -3884,6 +3934,11 @@ index_component
       }
   | '[' ']'
       { $$ = make_index_component(@$, index_component_t::SEL_NONE);
+      }
+  | '[' '*' ']'
+      { PEAssocDimension*tmp = new PEAssocDimension(nullptr);
+	FILE_NAME(tmp, @2);
+	$$ = make_index_component(@$, index_component_t::SEL_BIT, tmp);
       }
   | '[' expression K_PO_POS expression ']'
       { $$ = make_index_component(@$, index_component_t::SEL_IDX_UP, $2, $4);
@@ -5297,12 +5352,30 @@ expr_primary
 	delete $2;
 	$$ = tmp;
       }
-  | package_scope hierarchy_identifier { lex_in_package_scope(0); } argument_list_parens
+  | package_scope hierarchy_identifier package_scope_end argument_list_parens
       { pform_scoped_name_t call_path($1, *$2);
 	auto tmp = new PECallFunction(call_path, *$4);
 	FILE_NAME(tmp, @2);
 	delete $2;
 	delete $4;
+	$$ = tmp;
+      }
+  | package_scope hierarchy_identifier package_scope_end argument_list_parens K_with '(' expression ')'
+      { pform_scoped_name_t call_path($1, *$2);
+	auto tmp = new PECallFunction(call_path, *$4);
+	FILE_NAME(tmp, @2);
+	tmp->set_with_clause($7);
+	delete $2;
+	delete $4;
+	$$ = tmp;
+      }
+  | package_scope hierarchy_identifier package_scope_end K_with '(' expression ')'
+      { std::vector<named_pexpr_t> empty;
+	pform_scoped_name_t call_path($1, *$2);
+	auto tmp = new PECallFunction(call_path, empty);
+	FILE_NAME(tmp, @2);
+	tmp->set_with_clause($6);
+	delete $2;
 	$$ = tmp;
       }
   | class_scope hierarchy_identifier argument_list_parens
@@ -6098,6 +6171,7 @@ lpvalue
 
   | streaming_concatenation
       { yyerror(@1, "sorry: Streaming concatenation not supported in l-values.");
+	delete $1;
 	$$ = 0;
       }
   ;
@@ -7724,61 +7798,30 @@ specify_simple_path
 
 specify_path_identifiers
   : IDENTIFIER
-      { std::list<perm_string>*tmp = new std::list<perm_string>;
-	tmp->push_back(lex_strings.make($1));
-	$$ = tmp;
-	delete[]$1;
-      }
-  | IDENTIFIER '[' expr_primary ']'
-      { if (gn_specify_blocks_flag) {
-	      yywarn(@4, "warning: Bit selects are not currently supported "
-			 "in path declarations. The declaration "
-			 "will be applied to the whole vector.");
-	}
-	std::list<perm_string>*tmp = new std::list<perm_string>;
-	tmp->push_back(lex_strings.make($1));
-	$$ = tmp;
-	delete[]$1;
-      }
-  | IDENTIFIER '[' expr_primary polarity_operator expr_primary ']'
-      { if (gn_specify_blocks_flag) {
-	      yywarn(@4, "warning: Part selects are not currently supported "
-			 "in path declarations. The declaration "
-			 "will be applied to the whole vector.");
-	}
-	std::list<perm_string>*tmp = new std::list<perm_string>;
-	tmp->push_back(lex_strings.make($1));
-	$$ = tmp;
-	delete[]$1;
-      }
+      { $$ = new pform_name_t;
+        $$->emplace_back(lex_strings.make($1)); delete[] $1; }
+  | IDENTIFIER '[' expression ']'
+      { $$ = new pform_name_t;
+        $$->emplace_back(lex_strings.make($1)); delete[] $1;
+        index_component_t bit; bit.sel = index_component_t::SEL_BIT; bit.msb = $3;
+        $$->back().index.push_back(bit); }
+  | IDENTIFIER '[' expression polarity_operator expression ']'
+      { $$ = new pform_name_t;
+        $$->emplace_back(lex_strings.make($1)); delete[] $1;
+        if (gn_specify_blocks_flag)
+              yywarn(@1, "warning: Part selects are not currently supported in path declarations. The declaration will be applied to the whole vector.");
+        delete $3; delete $5; }
   | specify_path_identifiers ',' IDENTIFIER
-      { std::list<perm_string>*tmp = $1;
-	tmp->push_back(lex_strings.make($3));
-	$$ = tmp;
-	delete[]$3;
-      }
-  | specify_path_identifiers ',' IDENTIFIER '[' expr_primary ']'
-      { if (gn_specify_blocks_flag) {
-	      yywarn(@4, "warning: Bit selects are not currently supported "
-			 "in path declarations. The declaration "
-			 "will be applied to the whole vector.");
-	}
-	std::list<perm_string>*tmp = $1;
-	tmp->push_back(lex_strings.make($3));
-	$$ = tmp;
-	delete[]$3;
-      }
-  | specify_path_identifiers ',' IDENTIFIER '[' expr_primary polarity_operator expr_primary ']'
-      { if (gn_specify_blocks_flag) {
-	      yywarn(@4, "warning: Part selects are not currently supported "
-			 "in path declarations. The declaration "
-			 "will be applied to the whole vector.");
-	}
-	std::list<perm_string>*tmp = $1;
-	tmp->push_back(lex_strings.make($3));
-	$$ = tmp;
-	delete[]$3;
-      }
+      { $$ = $1; $$->emplace_back(lex_strings.make($3)); delete[] $3; }
+  | specify_path_identifiers ',' IDENTIFIER '[' expression ']'
+      { $$ = $1; $$->emplace_back(lex_strings.make($3)); delete[] $3;
+        index_component_t bit; bit.sel = index_component_t::SEL_BIT; bit.msb = $5;
+        $$->back().index.push_back(bit); }
+  | specify_path_identifiers ',' IDENTIFIER '[' expression polarity_operator expression ']'
+      { $$ = $1; $$->emplace_back(lex_strings.make($3)); delete[] $3;
+        if (gn_specify_blocks_flag)
+              yywarn(@3, "warning: Part selects are not currently supported in path declarations. The declaration will be applied to the whole vector.");
+        delete $5; delete $7; }
   ;
 
 specparam
@@ -8512,19 +8555,20 @@ non_block_statement_item
       { $$ = $1;
       }
 
-  | hierarchy_identifier K_with '{' constraint_block_item_list_opt '}' ';'
+  | subroutine_call K_with '(' expression ')' ';'
+      { $1->set_with_clause($4);
+	$$ = $1;
+      }
+
+  | subroutine_call K_with '{' constraint_block_item_list_opt '}' ';'
       { /* ....randomize with { <constraints> } */
-	if (peek_tail_name(*$1) == "randomize") {
+	if (peek_tail_name($1->path()) == "randomize") {
 	      if (pform_requires_sv(@2, "Randomize with constraint"))
 		    yyerror(@2, "sorry: Randomize with constraint not supported.");
 	} else {
 	      yyerror(@2, "error: Constraint block can only be applied to randomize method.");
 	}
-	list<named_pexpr_t> pt;
-	PCallTask*tmp = new PCallTask(*$1, pt);
-	FILE_NAME(tmp, @1);
-	delete $1;
-	$$ = tmp;
+	$$ = $1;
       }
 
     /* IEEE1800 A.1.8: class_constructor_declaration with a call to

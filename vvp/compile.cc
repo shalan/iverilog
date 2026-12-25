@@ -21,6 +21,7 @@
 # include  "config.h"
 # include  "delay.h"
 # include  "tchk.h"
+# include <algorithm>
 # include <map>
 # include <set>
 # include <string>
@@ -41,6 +42,7 @@
 # include  "schedule.h"
 # include  <iostream>
 # include  <list>
+# include  <utility>
 # include  <cstdlib>
 # include  <cstring>
 # include  <cassert>
@@ -105,6 +107,10 @@ static const struct opcode_table_s opcode_table[] = {
       { "%alloc",  of_ALLOC,  1,  {OA_VPI_PTR,  OA_NONE,     OA_NONE} },
       { "%and",    of_AND,    0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%and/r",  of_ANDR,   0,  {OA_NONE,     OA_NONE,     OA_NONE} },
+      { "%array/reverse", of_ARRAY_REVERSE, 1, {OA_ARR_PTR, OA_NONE, OA_NONE} },
+      { "%array/shuffle", of_ARRAY_SHUFFLE, 1, {OA_ARR_PTR, OA_NONE, OA_NONE} },
+      { "%array/sort", of_ARRAY_SORT, 2, {OA_ARR_PTR, OA_BIT1, OA_NONE} },
+      { "%array/sort/key", of_ARRAY_SORT_KEY, 2, {OA_ARR_PTR, OA_BIT1, OA_NONE} },
       { "%assign/ar",of_ASSIGN_AR,2,{OA_ARR_PTR,OA_BIT1,     OA_NONE} },
       { "%assign/ar/d",of_ASSIGN_ARD,2,{OA_ARR_PTR,OA_BIT1,  OA_NONE} },
       { "%assign/ar/e",of_ASSIGN_ARE,1,{OA_ARR_PTR,OA_NONE,  OA_NONE} },
@@ -118,9 +124,17 @@ static const struct opcode_table_s opcode_table[] = {
       { "%assign/vec4/e",    of_ASSIGN_VEC4E,      1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%assign/vec4/off/d",of_ASSIGN_VEC4_OFF_D, 3, {OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
       { "%assign/vec4/off/e",of_ASSIGN_VEC4_OFF_E, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%assign/vif", of_ASSIGN_VIF, 3,{OA_STRING,  OA_BIT1, OA_BIT2} },
       { "%assign/wr",  of_ASSIGN_WR, 2,{OA_VPI_PTR, OA_BIT1, OA_NONE} },
       { "%assign/wr/d",of_ASSIGN_WRD,2,{OA_VPI_PTR, OA_BIT1, OA_NONE} },
       { "%assign/wr/e",of_ASSIGN_WRE,1,{OA_VPI_PTR, OA_NONE, OA_NONE} },
+      { "%assoc/delete",   of_ASSOC_DELETE,   1,{OA_FUNC_PTR, OA_NONE,      OA_NONE} },
+      { "%assoc/iter/str", of_ASSOC_ITER_STR, 2,{OA_FUNC_PTR, OA_BIT1,      OA_NONE} },
+      { "%assoc/iter/v",   of_ASSOC_ITER_V,   2,{OA_FUNC_PTR, OA_BIT1,      OA_NONE} },
+      { "%assoc/ix/str",   of_ASSOC_IX_STR,   3,{OA_FUNC_PTR, OA_BIT1,      OA_BIT2} },
+      { "%assoc/ix/str/w", of_ASSOC_IX_STR_W, 2,{OA_STRING,   OA_FUNC_PTR2, OA_NONE} },
+      { "%assoc/ix/v",     of_ASSOC_IX_V,     3,{OA_FUNC_PTR, OA_BIT1,      OA_BIT2} },
+      { "%assoc/ix/v/w",   of_ASSOC_IX_V_W,   2,{OA_STRING,   OA_FUNC_PTR2, OA_NONE} },
       { "%blend",     of_BLEND,     0, {OA_NONE, OA_NONE, OA_NONE} },
       { "%blend/str", of_BLEND_STR, 0, {OA_NONE, OA_NONE, OA_NONE} },
       { "%blend/wr",  of_BLEND_WR,  0, {OA_NONE, OA_NONE, OA_NONE} },
@@ -194,6 +208,7 @@ static const struct opcode_table_s opcode_table[] = {
       { "%event",    of_EVENT,    1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%event/nb", of_EVENT_NB, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%event/obj",of_EVENT_OBJ,1, {OA_NUMBER,   OA_NONE, OA_NONE} },
+      { "%event/vif",of_EVENT_VIF,3, {OA_STRING,   OA_BIT1, OA_BIT2} },
       { "%flag_get/vec4", of_FLAG_GET_VEC4, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
       { "%flag_inv",      of_FLAG_INV,      1, {OA_BIT1,   OA_NONE, OA_NONE} },
       { "%flag_mov",      of_FLAG_MOV,      2, {OA_BIT1,   OA_BIT2, OA_NONE} },
@@ -227,6 +242,7 @@ static const struct opcode_table_s opcode_table[] = {
       { "%join",   of_JOIN,   0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%join/detach",of_JOIN_DETACH,1,{OA_NUMBER,OA_NONE,  OA_NONE} },
       { "%load/ar",of_LOAD_AR,2,  {OA_ARR_PTR,  OA_BIT1,     OA_NONE} },
+      { "%load/dar/obj",of_LOAD_DAR_OBJ,  1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%load/dar/r",  of_LOAD_DAR_R,    1, {OA_FUNC_PTR, OA_NONE, OA_NONE}},
       { "%load/dar/str",of_LOAD_DAR_STR,  1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%load/dar/vec4",of_LOAD_DAR_VEC4,1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
@@ -284,15 +300,18 @@ static const struct opcode_table_s opcode_table[] = {
       { "%pushi/vec4",of_PUSHI_VEC4,3,{OA_BIT1,   OA_BIT2,   OA_NUMBER} },
       { "%pushv/str", of_PUSHV_STR, 0,{OA_NONE,   OA_NONE,   OA_NONE} },
       { "%putc/str/vec4",of_PUTC_STR_VEC4,2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
+      { "%qinsert/obj", of_QINSERT_OBJ, 2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
       { "%qinsert/prop/r",   of_QINSERT_PROP_R,   2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%qinsert/prop/str", of_QINSERT_PROP_STR, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%qinsert/prop/v",   of_QINSERT_PROP_V,   3, {OA_NUMBER, OA_BIT1, OA_BIT2} },
       { "%qinsert/real",of_QINSERT_REAL,2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
       { "%qinsert/str", of_QINSERT_STR, 2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
       { "%qinsert/v",   of_QINSERT_V,   3,{OA_FUNC_PTR,OA_BIT1,OA_BIT2} },
+      { "%qpop/b/obj", of_QPOP_B_OBJ, 1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/b/real",of_QPOP_B_REAL,1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/b/str", of_QPOP_B_STR, 1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/b/v",   of_QPOP_B_V,   2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
+      { "%qpop/f/obj", of_QPOP_F_OBJ, 1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/f/real",of_QPOP_F_REAL,1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/f/str", of_QPOP_F_STR, 1,{OA_FUNC_PTR,OA_NONE,OA_NONE} },
       { "%qpop/f/v",   of_QPOP_F_V,   2,{OA_FUNC_PTR,OA_BIT1,OA_NONE} },
@@ -304,6 +323,7 @@ static const struct opcode_table_s opcode_table[] = {
       { "%qpop/prop/f/v",   of_QPOP_PROP_F_V,    2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%qslice", of_QSLICE, 0, {OA_NONE, OA_NONE, OA_NONE} },
       { "%queue/append_word", of_QUEUE_APPEND_WORD, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/copy", of_QUEUE_COPY, 3, {OA_BIT1, OA_BIT2, OA_STRING} },
       { "%queue/find/index/prop/v", of_QUEUE_FIND_INDEX_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/find/index/v", of_QUEUE_FIND_INDEX_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%queue/find/prop/v", of_QUEUE_FIND_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
@@ -316,20 +336,36 @@ static const struct opcode_table_s opcode_table[] = {
       { "%queue/find_last/index/v", of_QUEUE_FIND_LAST_INDEX_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%queue/find_last/prop/v", of_QUEUE_FIND_LAST_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/find_last/v", of_QUEUE_FIND_LAST_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/max/obj/r", of_QUEUE_MAX_OBJ_R, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/max/obj/s", of_QUEUE_MAX_OBJ_S, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/max/obj/v", of_QUEUE_MAX_OBJ_V, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/max/obj/v/s", of_QUEUE_MAX_OBJ_V_S, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/max/prop/v", of_QUEUE_MAX_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
+      { "%queue/max/prop/v/s", of_QUEUE_MAX_PROP_V_S, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/max/v", of_QUEUE_MAX_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/max/v/s", of_QUEUE_MAX_V_S, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/min/obj/r", of_QUEUE_MIN_OBJ_R, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/min/obj/s", of_QUEUE_MIN_OBJ_S, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/min/obj/v", of_QUEUE_MIN_OBJ_V, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/min/obj/v/s", of_QUEUE_MIN_OBJ_V_S, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/min/prop/v", of_QUEUE_MIN_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
+      { "%queue/min/prop/v/s", of_QUEUE_MIN_PROP_V_S, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/min/v", of_QUEUE_MIN_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
-      { "%queue/new_empty", of_QUEUE_NEW_EMPTY, 2, {OA_BIT1, OA_NUMBER, OA_NONE} },
-      { "%queue/size/v", of_QUEUE_SIZE_V, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
+      { "%queue/min/v/s", of_QUEUE_MIN_V_S, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/new_empty", of_QUEUE_NEW_EMPTY, 2, {OA_BIT1, OA_STRING, OA_NONE} },
+      { "%queue/size", of_QUEUE_SIZE, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
+      { "%queue/unique/index/obj/r", of_QUEUE_UNIQUE_INDEX_OBJ_R, 0, {OA_NONE, OA_NONE, OA_NONE} },
+      { "%queue/unique/index/obj/s", of_QUEUE_UNIQUE_INDEX_OBJ_S, 0, {OA_NONE, OA_NONE, OA_NONE} },
       { "%queue/unique/index/obj/v", of_QUEUE_UNIQUE_INDEX_OBJ_V, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/unique/index/prop/v", of_QUEUE_UNIQUE_INDEX_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/unique/index/v", of_QUEUE_UNIQUE_INDEX_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/unique/obj/r", of_QUEUE_UNIQUE_OBJ_R, 1, {OA_BIT1, OA_NONE, OA_NONE} },
+      { "%queue/unique/obj/s", of_QUEUE_UNIQUE_OBJ_S, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/unique/obj/v", of_QUEUE_UNIQUE_OBJ_V, 1, {OA_BIT1, OA_NONE, OA_NONE} },
       { "%queue/unique/prop/v", of_QUEUE_UNIQUE_PROP_V, 2, {OA_NUMBER, OA_BIT1, OA_NONE} },
       { "%queue/unique/v", of_QUEUE_UNIQUE_V, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
+      { "%queue/unique/with/prop/v", of_QUEUE_UNIQUE_WITH_PROP_V, 3, {OA_NUMBER, OA_BIT1, OA_BIT2} },
+      { "%queue/unique/with/v", of_QUEUE_UNIQUE_WITH_V, 3, {OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
       { "%queue/word", of_QUEUE_WORD, 3, {OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
       { "%queue/word/prop", of_QUEUE_WORD_PROP, 3, {OA_NUMBER, OA_BIT1, OA_BIT2} },
       { "%ref/bind", of_REF_BIND, 1,{OA_FUNC_PTR,OA_NONE,   OA_NONE} },
@@ -349,7 +385,9 @@ static const struct opcode_table_s opcode_table[] = {
       { "%reverse/obj", of_REVERSE_OBJ, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%reverse/prop/obj", of_REVERSE_PROP_OBJ, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
       { "%rsort/obj", of_RSORT_OBJ, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
+      { "%rsort/obj/s", of_RSORT_OBJ_S, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%rsort/prop/obj", of_RSORT_PROP_OBJ, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
+      { "%rsort/prop/obj/s", of_RSORT_PROP_OBJ_S, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
       { "%scope/vif", of_SCOPE_VIF, 1, {OA_VPI_PTR, OA_NONE, OA_NONE} },
       { "%scopy",  of_SCOPY,  0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%set/dar/obj/real",of_SET_DAR_OBJ_REAL,1,{OA_NUMBER,OA_NONE,OA_NONE} },
@@ -360,9 +398,13 @@ static const struct opcode_table_s opcode_table[] = {
       { "%shiftr/s", of_SHIFTR_S, 1, {OA_NUMBER, OA_NONE,   OA_NONE} },
       { "%shuffle/obj", of_SHUFFLE_OBJ, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%shuffle/prop/obj", of_SHUFFLE_PROP_OBJ, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
+      { "%sort/key", of_SORT_KEY, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
       { "%sort/obj", of_SORT_OBJ, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
+      { "%sort/obj/s", of_SORT_OBJ_S, 1, {OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%sort/prop/obj", of_SORT_PROP_OBJ, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
+      { "%sort/prop/obj/s", of_SORT_PROP_OBJ_S, 1, {OA_NUMBER, OA_NONE, OA_NONE} },
       { "%split/vec4",    of_SPLIT_VEC4,    1,{OA_NUMBER,   OA_NONE, OA_NONE} },
+      { "%store/dar/obj", of_STORE_DAR_OBJ, 1,{OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%store/dar/r",   of_STORE_DAR_R,   1,{OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%store/dar/str", of_STORE_DAR_STR, 1,{OA_FUNC_PTR, OA_NONE, OA_NONE} },
       { "%store/dar/vec4",of_STORE_DAR_VEC4,1,{OA_FUNC_PTR, OA_NONE, OA_NONE} },
@@ -384,15 +426,19 @@ static const struct opcode_table_s opcode_table[] = {
       { "%store/prop/r",  of_STORE_PROP_R,  1, {OA_NUMBER,  OA_NONE, OA_NONE} },
       { "%store/prop/str",of_STORE_PROP_STR,1, {OA_NUMBER,  OA_NONE, OA_NONE} },
       { "%store/prop/v",  of_STORE_PROP_V,  2, {OA_NUMBER,  OA_BIT1, OA_NONE} },
+      { "%store/qb/obj", of_STORE_QB_OBJ,  2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qb/r",   of_STORE_QB_R,    2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qb/str", of_STORE_QB_STR,  2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qb/v",   of_STORE_QB_V,    3, {OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
+      { "%store/qdar/obj",of_STORE_QDAR_OBJ,2,{OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qdar/r",  of_STORE_QDAR_R,  2,{OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qdar/str",of_STORE_QDAR_STR,2,{OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qdar/v",  of_STORE_QDAR_V,  3,{OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
+      { "%store/qf/obj", of_STORE_QF_OBJ,  2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qf/r",   of_STORE_QF_R,    2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qf/str", of_STORE_QF_STR,  2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qf/v",   of_STORE_QF_V,    3, {OA_FUNC_PTR, OA_BIT1, OA_BIT2} },
+      { "%store/qobj/obj", of_STORE_QOBJ_OBJ, 2, {OA_FUNC_PTR, OA_BIT1, OA_NONE} },
       { "%store/qobj/r",  of_STORE_QOBJ_R,  2, {OA_FUNC_PTR,OA_BIT1, OA_NONE} },
       { "%store/qobj/str",of_STORE_QOBJ_STR,2, {OA_FUNC_PTR,OA_BIT1, OA_NONE} },
       { "%store/qobj/v",  of_STORE_QOBJ_V,  3, {OA_FUNC_PTR,OA_BIT1, OA_BIT2} },
@@ -425,6 +471,7 @@ static const struct opcode_table_s opcode_table[] = {
       { "%wait",   of_WAIT,   1,  {OA_WAIT_PTR, OA_NONE,     OA_NONE} },
       { "%wait/fork",of_WAIT_FORK,0,{OA_NONE,   OA_NONE,     OA_NONE} },
       { "%wait/obj", of_WAIT_OBJ, 1,{OA_NUMBER, OA_NONE,     OA_NONE} },
+      { "%wait/vif",of_WAIT_VIF,0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%xnor",   of_XNOR,   0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%xnor/r", of_XNORR,  0,  {OA_NONE,     OA_NONE,     OA_NONE} },
       { "%xor",    of_XOR,    0,  {OA_NONE,     OA_NONE,     OA_NONE} },
@@ -726,6 +773,7 @@ struct vpi_handle_resolv_list_s: public resolv_list_s {
       }
       virtual bool resolve(bool mes) override;
       vpiHandle *handle;
+      unsigned bit_plus_one = 0;
 };
 
 bool vpi_handle_resolv_list_s::resolve(bool mes)
@@ -779,6 +827,12 @@ bool vpi_handle_resolv_list_s::resolve(bool mes)
 
       if (val.ptr) {
 	    *handle = static_cast<vpiHandle>(val.ptr);
+            if (bit_plus_one) {
+                  auto*sig = dynamic_cast<__vpiSignal*>(*handle);
+                  if (!sig || bit_plus_one > sig->width()) return false;
+                  int step = sig->msb.get_value() >= sig->lsb.get_value() ? 1 : -1;
+                  *handle = sig->get_index(sig->lsb.get_value() + step*(int)(bit_plus_one-1));
+            }
 	    return true;
       }
 
@@ -786,6 +840,14 @@ bool vpi_handle_resolv_list_s::resolve(bool mes)
 	    fprintf(stderr, "unresolved vpi name lookup: %s\n", label());
 
       return false;
+}
+
+static void resolve_path_terminal(vpiHandle*handle, struct symb_s terminal)
+{
+      auto*res = new vpi_handle_resolv_list_s(terminal.text);
+      res->handle = handle;
+      res->bit_plus_one = terminal.idx;
+      resolv_submit(res);
 }
 
 void compile_vpi_lookup(vpiHandle *handle, char*label)
@@ -1807,7 +1869,7 @@ struct __vpiModPath* compile_modpath(char*label, unsigned width,
 
       define_functor_symbol(label, net);
 
-      compile_vpi_lookup(&modpath->path_term_out.expr, dest.text);
+      resolve_path_terminal(&modpath->path_term_out.expr, dest);
 
       free(label);
 
@@ -1875,7 +1937,7 @@ static struct __vpiModPathSrc*make_modpath_src(struct __vpiModPath*path,
       srcobj->ifnone = ifnone;
       srcobj->path_term_in.edge = vpi_edge;
       input_connect(net, 0, src.text);
-      dst->add_modpath_src(obj, ifnone);
+      dst->add_modpath_src(obj, ifnone, &srcobj->path_term_in);
 
       return srcobj;
 }
@@ -1890,7 +1952,7 @@ void compile_modpath_src(struct __vpiModPath*dst, char edge_c,
 	    make_modpath_src(dst, edge_c, src, vals, false);
       if (key) obj->sdf_condition = key;
       input_connect(obj->net, 1, condit_src.text);
-      compile_vpi_lookup(&obj->path_term_in.expr, path_term_in.text);
+      resolve_path_terminal(&obj->path_term_in.expr, path_term_in);
 }
 
 void compile_modpath_src(struct __vpiModPath*dst, char edge_c,
@@ -1903,7 +1965,7 @@ void compile_modpath_src(struct __vpiModPath*dst, char edge_c,
       assert(condit_src == 0);
       struct __vpiModPathSrc*obj =
 	    make_modpath_src(dst, edge_c, src, vals, ifnone);
-      compile_vpi_lookup(&obj->path_term_in.expr, path_term_in.text);
+      resolve_path_terminal(&obj->path_term_in.expr, path_term_in);
 }
 
 /*

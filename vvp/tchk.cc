@@ -845,10 +845,15 @@ void vvp_fun_tchk_window::process_events(bool reference_event, bool data_event)
       vvp_time64_t now = schedule_simtime();
       // The timestamp condition enables whichever event opens a window, the
       // timecheck condition whichever event closes it (IEEE 1364-2005 15.5.1).
-      const bool stamp_ok = two_event_condition_satisfied(
-            *vpi.timestamp_condition, stamp_condition_values[0]);
-      const bool check_ok = two_event_condition_satisfied(
-            *vpi.timecheck_condition, stamp_condition_values[1]);
+      // Without a signal the condition is the constant of its code.
+      auto stamp_condition = [](vpiHandle condition, unsigned code) {
+            return condition ? two_event_condition_satisfied(condition, code)
+                             : code != 0;
+      };
+      const bool stamp_ok = stamp_condition(*vpi.timestamp_condition,
+                                            stamp_condition_values[0]);
+      const bool check_ok = stamp_condition(*vpi.timecheck_condition,
+                                            stamp_condition_values[1]);
       if (stamp_ok) {
             if (reference_event) { stamp_time_[0] = now; have_stamp_[0] = true; }
             if (data_event) { stamp_time_[1] = now; have_stamp_[1] = true; }

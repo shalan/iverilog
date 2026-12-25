@@ -514,6 +514,138 @@ static int show_stmt_assign_nb_object(ivl_statement_t net)
       return errors;
 }
 
+/*
+ * Schedule the value on top of the vec4 (or real) stack into word idx of
+ * the unpacked array sig, as one word of a nonblocking assignment to the
+ * whole array. delay_index holds the delay unless the assignment has an
+ * event control.
+ */
+static void assign_nb_whole_array_word(ivl_signal_t sig, unsigned idx,
+				       int delay_index, unsigned nevents)
+{
+      fprintf(vvp_out, "    %%ix/load 3, %u, 0;\n", idx);
+      fprintf(vvp_out, "    %%flag_set/imm 4, 0;\n");
+      if (ivl_signal_data_type(sig) == IVL_VT_REAL) {
+	    if (nevents != 0)
+		  fprintf(vvp_out, "    %%assign/ar/e v%p;\n", sig);
+	    else
+		  fprintf(vvp_out, "    %%assign/ar/d v%p, %d;\n",
+			  sig, delay_index);
+      } else {
+	    if (nevents != 0)
+		  fprintf(vvp_out, "    %%assign/vec4/a/e v%p, 0;\n", sig);
+	    else
+		  fprintf(vvp_out, "    %%assign/vec4/a/d v%p, 0, %d;\n",
+			  sig, delay_index);
+      }
+}
+
+static void draw_eval_nb_array_element(ivl_signal_t sig, ivl_expr_t expr)
+{
+      if (ivl_signal_data_type(sig) == IVL_VT_REAL) {
+	    draw_eval_real(expr);
+      } else {
+	    draw_eval_vec4(expr);
+	    resize_vec4_wid(expr, ivl_signal_width(sig));
+      }
+}
+
+/* Flatten (nested) array patterns into consecutive words, as
+   draw_array_pattern does for a blocking assignment. */
+static void assign_nb_array_pattern(ivl_signal_t sig, ivl_expr_t rval,
+				    unsigned*array_idx, int delay_index,
+				    unsigned nevents)
+{
+      for (unsigned idx = 0 ; idx < ivl_expr_parms(rval) ; idx += 1) {
+	    ivl_expr_t expr = ivl_expr_parm(rval, idx);
+	    if (ivl_expr_type(expr) == IVL_EX_ARRAY_PATTERN) {
+		  assign_nb_array_pattern(sig, expr, array_idx,
+					  delay_index, nevents);
+		  continue;
+	    }
+	    draw_eval_nb_array_element(sig, expr);
+	    assign_nb_whole_array_word(sig, *array_idx, delay_index, nevents);
+	    *array_idx += 1;
+      }
+}
+
+/*
+ * A nonblocking assignment to a whole fixed-size unpacked array, from
+ * another array or from an assignment pattern (IEEE 1800-2023 7.6). The run
+ * time has no whole-array nonblocking assign, so evaluate every word now and
+ * schedule each one with %assign/vec4/a (or %assign/ar), the same opcodes a
+ * nonblocking assignment to a single word uses. This is the nonblocking
+ * counterpart of draw_array_pattern and draw_array_copy.
+ */
+static int show_stmt_assign_nb_whole_array(ivl_statement_t net,
+					   uint64_t delay, ivl_expr_t dexp,
+					   unsigned nevents)
+{
+      ivl_lval_t lval = ivl_stmt_lval(net, 0);
+      ivl_signal_t sig = ivl_lval_sig(lval);
+      ivl_expr_t rval = ivl_stmt_rval(net);
+      unsigned count = ivl_signal_array_count(sig);
+      int delay_index = 0;
+
+      switch (ivl_signal_data_type(sig)) {
+	  case IVL_VT_BOOL:
+	  case IVL_VT_LOGIC:
+	  case IVL_VT_REAL:
+	    break;
+	  default:
+	    fprintf(stderr, "%s:%u: sorry: nonblocking assignment to a whole "
+		    "unpacked array of this element type is not supported.\n",
+		    ivl_stmt_file(net), ivl_stmt_lineno(net));
+	    return 1;
+      }
+
+      if (ivl_expr_type(rval) == IVL_EX_ARRAY) {
+	    ivl_signal_t src = ivl_expr_signal(rval);
+	    if (src == 0 || ivl_signal_array_count(src) != count) {
+		  fprintf(stderr, "%s:%u: sorry: this unpacked array cannot be "
+			  "assigned with a nonblocking assignment.\n",
+			  ivl_expr_file(rval), ivl_expr_lineno(rval));
+		  return 1;
+	    }
+      }
+
+      if (nevents == 0) {
+	    delay_index = allocate_word();
+	    if (dexp) {
+		  draw_eval_expr_into_integer(dexp, delay_index);
+	    } else {
+		  fprintf(vvp_out, "    %%ix/load %d, %lu, %lu;\n", delay_index,
+			  (unsigned long)(delay % UINT64_C(0x100000000)),
+			  (unsigned long)(delay / UINT64_C(0x100000000)));
+	    }
+      }
+
+      if (ivl_expr_type(rval) == IVL_EX_ARRAY_PATTERN) {
+	    unsigned array_idx = 0;
+	    assign_nb_array_pattern(sig, rval, &array_idx, delay_index,
+				    nevents);
+      } else {
+	    ivl_signal_t src = ivl_expr_signal(rval);
+	    for (unsigned idx = 0 ; idx < count ; idx += 1) {
+		  fprintf(vvp_out, "    %%ix/load 3, %u, 0;\n",
+			  array_copy_src_word(sig, src, idx));
+		  fprintf(vvp_out, "    %%flag_set/imm 4, 0;\n");
+		  if (ivl_signal_data_type(sig) == IVL_VT_REAL)
+			fprintf(vvp_out, "    %%load/ar v%p, 3;\n", src);
+		  else
+			fprintf(vvp_out, "    %%load/vec4a v%p, 3;\n", src);
+		  assign_nb_whole_array_word(sig, idx, delay_index, nevents);
+	    }
+      }
+
+      if (delay_index)
+	    clr_word(delay_index);
+      if (nevents)
+	    fprintf(vvp_out, "    %%evctl/c;\n");
+
+      return 0;
+}
+
 static int show_stmt_assign_nb(ivl_statement_t net)
 {
       ivl_lval_t lval;
@@ -573,8 +705,23 @@ static int show_stmt_assign_nb(ivl_statement_t net)
 
       uint64_t delay = 0;
 
+      if (del && (ivl_expr_type(del) == IVL_EX_DELAY)) {
+	    assert(number_is_immediate(del, 64, 0));
+	    delay = ivl_expr_delay_val(del);
+	    del = 0;
+      }
+
 	/* Detect special cases that are handled elsewhere. */
       lval = ivl_stmt_lval(net,0);
+
+	/* A whole fixed-size unpacked array as the l-value: the array has
+	   dimensions but the l-value selects no word. */
+      if ((sig = ivl_lval_sig(lval)) && ivl_signal_dimensions(sig) > 0
+	  && ivl_lval_idx(lval) == 0 && ivl_stmt_lvals(net) == 1
+	  && (ivl_expr_type(rval) == IVL_EX_ARRAY
+	      || ivl_expr_type(rval) == IVL_EX_ARRAY_PATTERN))
+	    return show_stmt_assign_nb_whole_array(net, delay, del, nevents);
+
       if (ivl_lval_data_type(lval) == IVL_VT_CLASS)
 	    return show_stmt_assign_nb_object(net);
 
@@ -585,12 +732,6 @@ static int show_stmt_assign_nb(ivl_statement_t net)
 		default:
 		  break;
 	    }
-      }
-
-      if (del && (ivl_expr_type(del) == IVL_EX_DELAY)) {
-	    assert(number_is_immediate(del, 64, 0));
-	    delay = ivl_expr_delay_val(del);
-	    del = 0;
       }
 
 
@@ -1808,14 +1949,13 @@ static int show_delete_method(ivl_statement_t net)
 
       ivl_expr_t parm = ivl_stmt_parm(net, 0);
       if (ivl_expr_type(parm) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(parm);
 	    unsigned pidx = ivl_expr_property_idx(parm);
-	    ivl_type_t sig_type = ivl_signal_net_type(clas);
+	    ivl_type_t sig_type = property_object_type(parm);
 	    ivl_type_t array_type = ivl_type_prop_type(sig_type, pidx);
 	    assert(ivl_type_base(array_type) == IVL_VT_QUEUE ||
 	           ivl_type_base(array_type) == IVL_VT_DARRAY);
 
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+	    draw_property_object_base(parm);
 	    if (parm_count == 2) {
 		  assert(ivl_type_base(array_type) == IVL_VT_QUEUE);
 		  draw_eval_expr_into_integer(ivl_stmt_parm(net, 1), 3);
@@ -1829,6 +1969,15 @@ static int show_delete_method(ivl_statement_t net)
 
       assert(ivl_expr_type(parm) == IVL_EX_SIGNAL);
       ivl_signal_t var = ivl_expr_signal(parm);
+
+	/* An associative array deletes the element with a key. */
+      if (parm_count == 2 &&
+	  ivl_type_assoc_kind(ivl_signal_net_type(var)) != IVL_ASSOC_NONE) {
+	    draw_eval_darray_word(var, ivl_stmt_parm(net, 1), 3,
+				  DARRAY_WORD_LOOKUP);
+	    fprintf(vvp_out, "    %%assoc/delete v%p_0;\n", var);
+	    return 0;
+      }
 
 	/* If this is a queue then it can have an element to delete. */
       if (parm_count == 2) {
@@ -1851,14 +2000,13 @@ static int show_reverse_method(ivl_statement_t net)
 
       ivl_expr_t parm = ivl_stmt_parm(net, 0);
       if (ivl_expr_type(parm) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(parm);
 	    unsigned pidx = ivl_expr_property_idx(parm);
-	    ivl_type_t sig_type = ivl_signal_net_type(clas);
+	    ivl_type_t sig_type = property_object_type(parm);
 	    ivl_type_t arr_type = ivl_type_prop_type(sig_type, pidx);
 	    ivl_variable_type_t bt = ivl_type_base(arr_type);
 	    if (bt != IVL_VT_QUEUE && bt != IVL_VT_DARRAY) return 1;
 
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+	    draw_property_object_base(parm);
 	    fprintf(vvp_out, "    %%reverse/prop/obj %u;\n", pidx);
 	    fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
 	    return 0;
@@ -1870,32 +2018,105 @@ static int show_reverse_method(ivl_statement_t net)
       return 0;
 }
 
+/* True when the queue/darray element type is a signed vector. */
+static int queue_element_is_signed(ivl_type_t arr_type)
+{
+      ivl_variable_type_t bt = ivl_type_base(arr_type);
+      if (bt != IVL_VT_QUEUE && bt != IVL_VT_DARRAY) return 0;
+
+      ivl_type_t elem = ivl_type_element(arr_type);
+      if (elem == 0) return 0;
+
+      bt = ivl_type_base(elem);
+      if (bt != IVL_VT_BOOL && bt != IVL_VT_LOGIC) return 0;
+      return ivl_type_signed(elem);
+}
+
 static int show_array_order_method(ivl_statement_t net, const char*descr,
 				   const char*op_signal, const char*op_prop)
 {
       show_stmt_file_line(net, descr);
 
       unsigned parm_count = ivl_stmt_parm_count(net);
+      int descending = strncmp(op_signal, "%rsort", 6) == 0;
+      int sorted = descending || strncmp(op_signal, "%sort", 5) == 0;
+      if (sorted && parm_count == 3) {
+	    unsigned flags = descending ? 1 : 0;
+	    if (ivl_expr_signed(ivl_stmt_parm(net, 1))) flags |= 2;
+	    if (draw_queue_sort_keys(net)) return 1;
+	    if (draw_eval_object(ivl_stmt_parm(net, 0))) return 1;
+	    fprintf(vvp_out, "    %%sort/key %u;\n", flags);
+	    return 0;
+      }
       if (parm_count != 1) return 1;
 
+      /* Without a key, sort by the signedness of the element. */
       ivl_expr_t parm = ivl_stmt_parm(net, 0);
       if (ivl_expr_type(parm) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(parm);
 	    unsigned pidx = ivl_expr_property_idx(parm);
-	    ivl_type_t sig_type = ivl_signal_net_type(clas);
+	    ivl_type_t sig_type = property_object_type(parm);
 	    ivl_type_t arr_type = ivl_type_prop_type(sig_type, pidx);
 	    ivl_variable_type_t bt = ivl_type_base(arr_type);
 	    if (bt != IVL_VT_QUEUE && bt != IVL_VT_DARRAY) return 1;
 
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
-	    fprintf(vvp_out, "    %s %u;\n", op_prop, pidx);
+	    int is_signed = sorted && queue_element_is_signed(arr_type);
+	    draw_property_object_base(parm);
+	    fprintf(vvp_out, "    %s%s %u;\n", op_prop, is_signed ? "/s" : "", pidx);
 	    fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
 	    return 0;
       }
 
       assert(ivl_expr_type(parm) == IVL_EX_SIGNAL);
       ivl_signal_t var = ivl_expr_signal(parm);
-      fprintf(vvp_out, "    %s v%p_0;\n", op_signal, var);
+      int is_signed = sorted && queue_element_is_signed(ivl_signal_net_type(var));
+      fprintf(vvp_out, "    %s%s v%p_0;\n", op_signal, is_signed ? "/s" : "", var);
+      return 0;
+}
+
+/*
+ * Array ordering methods on a fixed-size unpacked array: reverse, shuffle,
+ * and sort/rsort with or without a with clause. The array word access uses
+ * the same %...a opcodes as ordinary indexing.
+ */
+static int show_fixed_array_order_method(ivl_statement_t net, const char*stmt_name)
+{
+      show_stmt_file_line(net, "fixed-size array ordering method");
+
+      unsigned parm_count = ivl_stmt_parm_count(net);
+      if (parm_count < 1) return 1;
+      ivl_expr_t parm = ivl_stmt_parm(net, 0);
+      if (ivl_expr_type(parm) != IVL_EX_ARRAY) return 1;
+      ivl_signal_t sig = ivl_expr_signal(parm);
+
+      if (parm_count == 3) {
+	    if (strcmp(stmt_name,"$ivl_array_method$sort") != 0 &&
+		strcmp(stmt_name,"$ivl_array_method$rsort") != 0)
+		  return 1;
+	    unsigned flags = strcmp(stmt_name,"$ivl_array_method$rsort") == 0 ? 1 : 0;
+	    if (ivl_expr_signed(ivl_stmt_parm(net, 1))) flags |= 2;
+	    if (draw_fixed_array_sort_keys(net)) return 1;
+	    fprintf(vvp_out, "    %%array/sort/key v%p, %u;\n", sig, flags);
+	    return 0;
+      }
+      if (parm_count != 1) return 1;
+
+      if (strcmp(stmt_name,"$ivl_array_method$reverse") == 0) {
+	    fprintf(vvp_out, "    %%array/reverse v%p;\n", sig);
+	    return 0;
+      }
+      if (strcmp(stmt_name,"$ivl_array_method$shuffle") == 0) {
+	    fprintf(vvp_out, "    %%array/shuffle v%p;\n", sig);
+	    return 0;
+      }
+
+      int is_signed = 0;
+      ivl_type_t elem = ivl_signal_net_type(sig);
+      if (elem && (ivl_type_base(elem) == IVL_VT_LOGIC ||
+		   ivl_type_base(elem) == IVL_VT_BOOL))
+	    is_signed = ivl_type_signed(elem) ? 1 : 0;
+      unsigned flags = (strcmp(stmt_name,"$ivl_array_method$rsort") == 0 ? 1 : 0)
+	    | (is_signed ? 2 : 0);
+      fprintf(vvp_out, "    %%array/sort v%p, %u;\n", sig, flags);
       return 0;
 }
 
@@ -1909,36 +2130,37 @@ static int show_insert_method(ivl_statement_t net)
 
       ivl_expr_t parm0 = ivl_stmt_parm(net,0);
       if (ivl_expr_type(parm0) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(parm0);
 	    unsigned pidx = ivl_expr_property_idx(parm0);
-	    ivl_type_t sig_type = ivl_signal_net_type(clas);
+	    ivl_type_t sig_type = property_object_type(parm0);
 	    ivl_type_t var_type = ivl_type_prop_type(sig_type, pidx);
 	    assert(ivl_type_base(var_type) == IVL_VT_QUEUE);
 
 	    int idx = allocate_word();
 	    assert(idx >= 0);
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+	    draw_property_object_base(parm0);
 	    fprintf(vvp_out, "    %%ix/load %d, %u, 0;\n", idx,
 	            ivl_type_queue_max(var_type));
 
 	    ivl_type_t element_type = ivl_type_element(var_type);
 
 	    ivl_expr_t parm1 = ivl_stmt_parm(net,1);
-	    draw_eval_expr_into_integer(parm1, 3);
 	    ivl_expr_t parm2 = ivl_stmt_parm(net,2);
 	    switch (ivl_type_base(element_type)) {
 		  case IVL_VT_REAL:
 		    draw_eval_real(parm2);
+		    draw_eval_expr_into_integer(parm1, 3);
 		    fprintf(vvp_out, "    %%qinsert/prop/r %u, %d;\n",
 		            pidx, idx);
 		    break;
 		  case IVL_VT_STRING:
 		    draw_eval_string(parm2);
+		    draw_eval_expr_into_integer(parm1, 3);
 		    fprintf(vvp_out, "    %%qinsert/prop/str %u, %d;\n",
 		            pidx, idx);
 		    break;
 		  default:
 		    draw_eval_vec4(parm2);
+		    draw_eval_expr_into_integer(parm1, 3);
 		    fprintf(vvp_out, "    %%qinsert/prop/v %u, %d, %u;\n",
 		            pidx, idx,
 		            ivl_type_packed_width(element_type));
@@ -1962,22 +2184,32 @@ static int show_insert_method(ivl_statement_t net)
       ivl_type_t element_type = ivl_type_element(var_type);
 
       ivl_expr_t parm1 = ivl_stmt_parm(net,1);
-	/* The %qinsert expects the array index to be in index register 3. */
-      draw_eval_expr_into_integer(parm1, 3);
+	/* The %qinsert expects the array index to be in index register 3.
+	   Evaluate the value first: reading a queue element for the
+	   value also uses index register 3. */
       ivl_expr_t parm2 = ivl_stmt_parm(net,2);
       switch (ivl_type_base(element_type)) {
 	  case IVL_VT_REAL:
 	    draw_eval_real(parm2);
+	    draw_eval_expr_into_integer(parm1, 3);
 	    fprintf(vvp_out, "    %%qinsert/real v%p_0, %d;\n",
 	            var, idx);
 	    break;
 	  case IVL_VT_STRING:
 	    draw_eval_string(parm2);
+	    draw_eval_expr_into_integer(parm1, 3);
 	    fprintf(vvp_out, "    %%qinsert/str v%p_0, %d;\n",
+	            var, idx);
+	    break;
+	  case IVL_VT_CLASS:
+	    draw_eval_object(parm2);
+	    draw_eval_expr_into_integer(parm1, 3);
+	    fprintf(vvp_out, "    %%qinsert/obj v%p_0, %d;\n",
 	            var, idx);
 	    break;
 	  default:
 	    draw_eval_vec4(parm2);
+	    draw_eval_expr_into_integer(parm1, 3);
 	    fprintf(vvp_out, "    %%qinsert/v v%p_0, %d, %u;\n",
 	            var, idx,
 	            ivl_type_packed_width(element_type));
@@ -2004,15 +2236,14 @@ static int show_push_frontback_method(ivl_statement_t net, bool is_front)
 
       ivl_expr_t parm0 = ivl_stmt_parm(net,0);
       if (ivl_expr_type(parm0) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(parm0);
 	    unsigned pidx = ivl_expr_property_idx(parm0);
-	    ivl_type_t sig_type = ivl_signal_net_type(clas);
+	    ivl_type_t sig_type = property_object_type(parm0);
 	    ivl_type_t var_type = ivl_type_prop_type(sig_type, pidx);
 	    assert(ivl_type_base(var_type) == IVL_VT_QUEUE);
 
 	    int idx = allocate_word();
 	    assert(idx >= 0);
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+	    draw_property_object_base(parm0);
 	    fprintf(vvp_out, "    %%ix/load %d, %u, 0;\n", idx,
 	            ivl_type_queue_max(var_type));
 
@@ -2064,6 +2295,11 @@ static int show_push_frontback_method(ivl_statement_t net, bool is_front)
 	  case IVL_VT_STRING:
 	    draw_eval_string(parm1);
 	    fprintf(vvp_out, "    %%store/%s/str v%p_0, %d;\n",
+	            type_code, var, idx);
+	    break;
+	  case IVL_VT_CLASS:
+	    draw_eval_object(parm1);
+	    fprintf(vvp_out, "    %%store/%s/obj v%p_0, %d;\n",
 	            type_code, var, idx);
 	    break;
 	  default:
@@ -2121,20 +2357,54 @@ int draw_vif_load(ivl_expr_t expr)
 }
 
 /*
+ * The delay of a nonblocking write is a 64 bit value on the vector
+ * stack.
+ */
+static void draw_vif_delay(ivl_expr_t delay)
+{
+      if (ivl_expr_value(delay) == IVL_VT_REAL) {
+	    draw_eval_real(delay);
+	    fprintf(vvp_out, "    %%cvt/vr 64;\n");
+      } else {
+	    draw_eval_vec4(delay);
+	    if (ivl_expr_width(delay) != 64)
+		  fprintf(vvp_out, "    %%pad/u 64;\n");
+      }
+}
+
+/*
  * Write a member:
  *   $ivl_vif$store(<handle>, <member>, <value>, <offset> [, <delay>])
+ *   $ivl_vif$assign(<handle>, <member>, <value>, <offset>, <delay>)
  * The offset is the canonical offset of the part of a vector member
- * that is written, and null for a real or string member. A write with
- * a delay evaluates the value and the offset, then waits. The handle is
- * evaluated last.
+ * that is written, and null for a real or string member. A blocking
+ * write with a delay evaluates the value and the offset, then waits.
+ * The handle is evaluated last.
+ *
+ * Wait for members:
+ *   $ivl_vif$wait(<handle>, <member>, <edge> {, <handle>, <member>, <edge>})
+ * The edge is 0 for any change, 1 for posedge, 2 for negedge and 3 for
+ * edge.
  */
 static int show_vif_access(ivl_statement_t net)
 {
+      const char*stmt_name = ivl_stmt_name(net);
       const char*file = ivl_stmt_file(net);
       unsigned lineno = ivl_stmt_lineno(net);
       unsigned nparms = ivl_stmt_parm_count(net);
 
       show_stmt_file_line(net, "Virtual interface member access.");
+
+      if (strcmp(stmt_name, "$ivl_vif$wait") == 0) {
+	    for (unsigned idx = 0 ; idx + 2 < nparms ; idx += 3) {
+		  draw_eval_object(ivl_stmt_parm(net, idx));
+		  draw_eval_vec4(ivl_stmt_parm(net, idx+2));
+		  show_vif_operands("event/vif", ivl_stmt_parm(net, idx+1),
+				    file, lineno);
+	    }
+	    fprintf(vvp_out, "    %%wait/vif;\n");
+	    return 0;
+      }
 
 	/* A real or string member has a null offset. */
       ivl_expr_t value = ivl_stmt_parm(net, 2);
@@ -2146,6 +2416,13 @@ static int show_vif_access(ivl_statement_t net)
 	    draw_eval_real(value);
       } else {
 	    draw_eval_string(value);
+      }
+
+      if (strcmp(stmt_name, "$ivl_vif$assign") == 0) {
+	    draw_vif_delay(ivl_stmt_parm(net, 4));
+	    draw_eval_object(ivl_stmt_parm(net, 0));
+	    show_vif_operands("assign/vif", ivl_stmt_parm(net, 1), file, lineno);
+	    return 0;
       }
 
       if (nparms > 4) {
@@ -2178,13 +2455,13 @@ static int show_class_event(ivl_statement_t net, bool is_wait)
       assert(ivl_expr_type(parm) == IVL_EX_PROPERTY);
       assert(ivl_expr_value(parm) == IVL_VT_EVENT);
 
-      fprintf(vvp_out, "    %%load/obj v%p_0;\n", ivl_expr_signal(parm));
+      draw_property_object_base(parm);
 
       if (is_wait) {
-	    fprintf(vvp_out, "    %%wait/obj %u;\n", ivl_expr_property_idx(parm));
+	    fprintf(vvp_out, "    %%wait/obj %d;\n", ivl_expr_property_idx(parm));
 	    fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
       } else {
-	    fprintf(vvp_out, "    %%event/obj %u;\n", ivl_expr_property_idx(parm));
+	    fprintf(vvp_out, "    %%event/obj %d;\n", ivl_expr_property_idx(parm));
       }
 
       return 0;
@@ -2206,7 +2483,8 @@ static int show_system_task_call(ivl_statement_t net)
       if (strcmp(stmt_name,"$ivl_ref_bind") == 0)
 	    return show_ref_bind(net);
 
-      if (strcmp(stmt_name,"$ivl_darray_method$delete") == 0)
+      if (strcmp(stmt_name,"$ivl_darray_method$delete") == 0 ||
+	  strcmp(stmt_name,"$ivl_assoc_method$delete") == 0)
 	    return show_delete_method(net);
 
       if (strcmp(stmt_name,"$ivl_darray_method$reverse") == 0)
@@ -2223,6 +2501,12 @@ static int show_system_task_call(ivl_statement_t net)
       if (strcmp(stmt_name,"$ivl_darray_method$shuffle") == 0)
 	    return show_array_order_method(net, "shuffle dynamic array or queue",
 					   "%shuffle/obj", "%shuffle/prop/obj");
+
+      if (strcmp(stmt_name,"$ivl_array_method$reverse") == 0 ||
+	  strcmp(stmt_name,"$ivl_array_method$sort") == 0 ||
+	  strcmp(stmt_name,"$ivl_array_method$rsort") == 0 ||
+	  strcmp(stmt_name,"$ivl_array_method$shuffle") == 0)
+	    return show_fixed_array_order_method(net, stmt_name);
 
       if (strcmp(stmt_name,"$ivl_queue_method$insert") == 0)
 	    return show_insert_method(net);

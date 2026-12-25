@@ -83,6 +83,7 @@ extern void emit_expr(ivl_scope_t scope, ivl_expr_t expr, unsigned width,
                       unsigned is_full_prec);
 extern void emit_logic(ivl_scope_t scope, ivl_net_logic_t nlogic);
 extern void emit_lpm(ivl_scope_t scope, ivl_lpm_t lpm);
+extern void emit_child_select_drivers(ivl_scope_t scope, ivl_signal_t sig);
 extern void emit_process(ivl_scope_t scope, ivl_process_t proc);
 extern int emit_scope(ivl_scope_t scope, ivl_scope_t parent);
 extern void emit_stmt(ivl_scope_t scope, ivl_statement_t stmt);
@@ -101,6 +102,7 @@ extern void emit_scope_call_path(ivl_scope_t scope, ivl_scope_t call_scope);
 extern void emit_scope_module_path(ivl_scope_t scope, ivl_scope_t call_scope);
 extern void emit_name_of_nexus(ivl_scope_t scope, ivl_nexus_t nex,
                                unsigned allow_UD);
+extern void emit_event_nexus(ivl_scope_t scope, ivl_nexus_t nex);
 extern void emit_nexus_as_ca(ivl_scope_t scope, ivl_nexus_t nex,
                              unsigned allow_UD, unsigned sign_extend);
 extern void emit_nexus_port_driver_as_ca(ivl_scope_t scope, ivl_nexus_t nex);

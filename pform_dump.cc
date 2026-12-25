@@ -436,6 +436,14 @@ void PEConcat::dump(ostream&out) const
       if (repeat_) out << "}";
 }
 
+void PEStreamingConcat::dump(ostream&out) const
+{
+      out << "{" << (reverse_ ? "<<" : ">>");
+      if (slice_)
+	    out << " " << *slice_ << " ";
+      out << "{" << parms_ << "}}";
+}
+
 void PECallFunction::dump(ostream &out) const
 {
       if (peek_chain_prefix()) {
@@ -519,6 +527,14 @@ void PENull::dump(ostream&out) const
 void PEQueueDimension::dump(ostream&out) const
 {
       out << "$";
+}
+
+void PEAssocDimension::dump(ostream&out) const
+{
+      if (key_type_)
+	    out << *key_type_;
+      else
+	    out << "*";
 }
 
 void PENumber::dump(ostream&out) const
@@ -947,6 +963,8 @@ void PCallTask::dump(ostream&out, unsigned ind) const
       if (! parms_.empty()) {
 	    out << "(" << parms_ << ")";
       }
+      if (with_expr_)
+	    out << " with (" << *with_expr_ << ")";
 
       out << "; /* " << get_fileline() << " */" << endl;
 }
@@ -1400,7 +1418,7 @@ void PSpecPath::dump(std::ostream&out, unsigned ind) const
 
       for (unsigned idx = 0 ;  idx < src.size() ;  idx += 1) {
 	    if (idx > 0) out << ", ";
-	    assert(src[idx]);
+	    assert(!src[idx].empty());
 	    out << src[idx];
       }
 
@@ -1414,7 +1432,7 @@ void PSpecPath::dump(std::ostream&out, unsigned ind) const
 
       for (unsigned idx = 0 ; idx < dst.size() ;  idx += 1) {
 	    if (idx > 0) out << ", ";
-	    assert(dst[idx]);
+	    assert(!dst[idx].empty());
 	    out << dst[idx];
       }
 

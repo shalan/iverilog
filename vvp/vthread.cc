@@ -232,47 +232,31 @@ struct vthread_s {
 
 	/* Objects are also operated on in a stack. */
     private:
-      enum { STACK_OBJ_MAX_SIZE = 32 };
-      vvp_object_t stack_obj_[STACK_OBJ_MAX_SIZE];
-      unsigned stack_obj_size_;
+      vector<vvp_object_t> stack_obj_;
     public:
-      inline vvp_object_t& peek_object(void)
+      inline vvp_object_t& peek_object(unsigned depth = 0)
       {
-	    assert(stack_obj_size_ > 0);
-	    return stack_obj_[stack_obj_size_-1];
-      }
-      inline vvp_object_t& peek_object(unsigned depth)
-      {
-	    assert(stack_obj_size_ > depth);
-	    return stack_obj_[stack_obj_size_-1-depth];
+	    assert(stack_obj_.size() > depth);
+	    return stack_obj_[stack_obj_.size()-1-depth];
       }
       inline void pop_object(vvp_object_t&obj)
       {
-	    assert(stack_obj_size_ > 0);
-	    stack_obj_size_ -= 1;
-	    obj = stack_obj_[stack_obj_size_];
-	    stack_obj_[stack_obj_size_].reset(0);
+	    obj = peek_object();
+	    stack_obj_.pop_back();
       }
-      inline void pop_object(unsigned cnt, unsigned skip =0)
+      inline void pop_object(unsigned cnt, unsigned skip = 0)
       {
-	    assert((cnt+skip) <= stack_obj_size_);
-	    for (size_t idx = stack_obj_size_-skip-cnt ; idx < stack_obj_size_-skip ; idx += 1)
-		  stack_obj_[idx].reset(0);
-	    stack_obj_size_ -= cnt;
-	    for (size_t idx = stack_obj_size_-skip ; idx < stack_obj_size_ ; idx += 1)
-		  stack_obj_[idx] = stack_obj_[idx+skip];
-	    for (size_t idx = stack_obj_size_ ; idx < stack_obj_size_+skip ; idx += 1)
-		  stack_obj_[idx].reset(0);
+	    assert(cnt+skip <= stack_obj_.size());
+	    auto end = stack_obj_.end()-skip;
+	    stack_obj_.erase(end-cnt, end);
       }
       inline void push_object(const vvp_object_t&obj)
       {
-	    assert(stack_obj_size_ < STACK_OBJ_MAX_SIZE);
-	    stack_obj_[stack_obj_size_] = obj;
-	    stack_obj_size_ += 1;
+	    stack_obj_.push_back(obj);
       }
       inline bool object_stack_empty(void) const
       {
-	    return stack_obj_size_ == 0;
+	    return stack_obj_.empty();
       }
 
 	/* My parent sets this when it wants me to wake it up. */
@@ -316,20 +300,19 @@ struct vthread_s {
 		  stack_vec4_.clear();
 		  stack_real_.clear();
 		  stack_str_.clear();
-		  pop_object(stack_obj_size_);
+		  stack_obj_.clear();
 	    }
 	    free(filenm_);
 	    filenm_ = 0;
 	    assert(stack_vec4_.empty());
 	    assert(stack_real_.empty());
 	    assert(stack_str_.empty());
-	    assert(stack_obj_size_ == 0);
+	    assert(stack_obj_.empty());
       }
 };
 
 inline vthread_s::vthread_s()
 {
-      stack_obj_size_ = 0;
       filenm_ = 0;
       lineno_ = 0;
 }
@@ -367,7 +350,7 @@ void vthread_s::debug_dump(ostream&fd, const char*label)
       for (size_t idx = stack_vec4_.size() ; idx > 0 ; idx -= 1)
 	    fd << "    " << (stack_vec4_.size()-idx) << ": " << stack_vec4_[idx-1] << endl;
       fd << "**** str stack (" << stack_str_.size() << ")..." << endl;
-      fd << "**** obj stack (" << stack_obj_size_ << ")..." << endl;
+      fd << "**** obj stack (" << stack_obj_.size() << ")..." << endl;
       fd << "**** args_vec4 array (" << args_vec4.size() << ")..." << endl;
       for (size_t idx = 0 ; idx < args_vec4.size() ; idx += 1)
 	    fd << "    " << idx << ": " << args_vec4[idx] << endl;
@@ -454,6 +437,11 @@ void vthread_push(struct vthread_s*thr, double val)
 void vthread_push(struct vthread_s*thr, const string&val)
 {
       thr->push_str(val);
+}
+
+void vthread_push(struct vthread_s*thr, const vvp_object_t&val)
+{
+      thr->push_object(val);
 }
 
 void vthread_push(struct vthread_s*thr, const vvp_vector4_t&val)
@@ -673,6 +661,11 @@ inline static void pop_value(vthread_t thr, string&value, unsigned)
       value = thr->pop_str();
 }
 
+inline static void pop_value(vthread_t thr, vvp_object_t&value, unsigned)
+{
+      thr->pop_object(value);
+}
+
 inline static void pop_value(vthread_t thr, vvp_vector4_t&value, unsigned wid)
 {
       value = thr->pop_vec4();
@@ -685,6 +678,11 @@ inline static void pop_value(vthread_t thr, vvp_vector4_t&value, unsigned wid)
 inline static string get_queue_type(double&)
 {
       return "queue<real>";
+}
+
+inline static string get_queue_type(vvp_object_t&)
+{
+      return "queue<object>";
 }
 
 inline static string get_queue_type(string&)
@@ -703,6 +701,11 @@ inline static string get_queue_type(const vvp_vector4_t&value)
 inline static void print_queue_value(double value)
 {
       cerr << value;
+}
+
+inline static void print_queue_value(const vvp_object_t&)
+{
+      cerr << "The object";
 }
 
 inline static void print_queue_value(const string&value)
@@ -726,6 +729,11 @@ inline static void dq_default(double&value, unsigned)
 inline static void dq_default(string&value, unsigned)
 {
       value = "";
+}
+
+inline static void dq_default(vvp_object_t&value, unsigned)
+{
+      value = vvp_object_t();
 }
 
 inline static void dq_default(vvp_vector4_t&value, unsigned wid)
@@ -1660,7 +1668,8 @@ bool of_BLEND(vthread_t thr, vvp_code_t)
       assert(vala.size() == valb.size());
 
       for (unsigned idx = 0 ; idx < vala.size() ; idx += 1) {
-	    if (vala.value(idx) == valb.value(idx))
+	    vvp_bit4_t abit = vala.value(idx);
+	    if (abit == valb.value(idx) && (abit == BIT4_0 || abit == BIT4_1))
 		  continue;
 
 	    vala.set_bit(idx, BIT4_X);
@@ -2971,6 +2980,142 @@ bool of_REVERSE_PROP_OBJ(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
+/* %sort/key <flags>: bit 0 selects descending order, bit 1 signed keys. */
+bool of_SORT_KEY(vthread_t thr, vvp_code_t cp)
+{
+      vvp_object_t values_obj, keys_obj;
+      thr->pop_object(values_obj);
+      thr->pop_object(keys_obj);
+      if (values_obj.test_nil()) return true;
+
+      vvp_darray*values = values_obj.peek<vvp_darray>();
+      assert(values);
+      bool descending = cp->number & 1;
+      if (vvp_queue_vec4*vkeys = keys_obj.peek<vvp_queue_vec4>()) {
+	    vkeys->sort_values(*values, descending, cp->number & 2);
+      } else if (vvp_queue_real*rkeys = keys_obj.peek<vvp_queue_real>()) {
+	    rkeys->sort_values(*values, descending);
+      } else if (vvp_queue_string*skeys = keys_obj.peek<vvp_queue_string>()) {
+	    skeys->sort_values(*values, descending);
+      } else {
+	    assert(0);
+      }
+      return true;
+}
+
+/*
+ * Array ordering methods on a fixed-size unpacked array. Vector4 arrays
+ * live in vals4; other element types use a vvp_darray storage that already
+ * implements the ordering operations for dynamic arrays. Reuse those.
+ */
+static void array_fixed_word_change(__vpiArray*arr)
+{
+      for (unsigned i = 0 ; i < arr->get_size() ; i += 1)
+	    arr->word_change(i);
+}
+
+static void array_fixed_v4_to_tmp(__vpiArray*arr, vvp_darray_vec4&tmp)
+{
+      unsigned n = arr->get_size();
+      for (unsigned i = 0 ; i < n ; i += 1)
+	    tmp.set_word(i, arr->vals4->get_word(i));
+}
+
+static void array_fixed_tmp_to_v4(__vpiArray*arr, vvp_darray_vec4&tmp)
+{
+      unsigned n = arr->get_size();
+      for (unsigned i = 0 ; i < n ; i += 1) {
+	    vvp_vector4_t word;
+	    tmp.get_word(i, word);
+	    arr->vals4->set_word(i, word);
+      }
+}
+
+bool of_ARRAY_REVERSE(vthread_t /*thr*/, vvp_code_t cp)
+{
+      __vpiArray*arr = cp->array;
+      if (arr->vals4) {
+	    unsigned n = arr->get_size();
+	    for (unsigned i = 0 ; i < n / 2 ; i += 1) {
+		  vvp_vector4_t lo = arr->vals4->get_word(i);
+		  arr->vals4->set_word(i, arr->vals4->get_word(n - 1 - i));
+		  arr->vals4->set_word(n - 1 - i, lo);
+	    }
+      } else if (arr->vals) {
+	    arr->vals->reverse_elems();
+      }
+      array_fixed_word_change(arr);
+      return true;
+}
+
+bool of_ARRAY_SHUFFLE(vthread_t /*thr*/, vvp_code_t cp)
+{
+      __vpiArray*arr = cp->array;
+      if (arr->vals4) {
+	    vvp_darray_vec4 tmp(arr->get_size(), arr->vals4->width());
+	    array_fixed_v4_to_tmp(arr, tmp);
+	    tmp.shuffle_elems();
+	    array_fixed_tmp_to_v4(arr, tmp);
+      } else if (arr->vals) {
+	    arr->vals->shuffle_elems();
+      }
+      array_fixed_word_change(arr);
+      return true;
+}
+
+bool of_ARRAY_SORT(vthread_t /*thr*/, vvp_code_t cp)
+{
+      __vpiArray*arr = cp->array;
+      unsigned flags = cp->bit_idx[0];
+      bool descending = flags & 1;
+      bool is_signed = flags & 2;
+      if (arr->vals4) {
+	    vvp_darray_vec4 tmp(arr->get_size(), arr->vals4->width());
+	    array_fixed_v4_to_tmp(arr, tmp);
+	    if (is_signed) tmp.sort_elems_signed(!descending);
+	    else tmp.sort_elems(!descending);
+	    array_fixed_tmp_to_v4(arr, tmp);
+      } else if (arr->vals) {
+	    if (is_signed) arr->vals->sort_elems_signed(!descending);
+	    else arr->vals->sort_elems(!descending);
+      }
+      array_fixed_word_change(arr);
+      return true;
+}
+
+bool of_ARRAY_SORT_KEY(vthread_t thr, vvp_code_t cp)
+{
+      vvp_object_t keys_obj;
+      thr->pop_object(keys_obj);
+      __vpiArray*arr = cp->array;
+      unsigned flags = cp->bit_idx[0];
+      bool descending = flags & 1;
+
+      if (arr->vals4) {
+	    vvp_darray_vec4 tmp(arr->get_size(), arr->vals4->width());
+	    array_fixed_v4_to_tmp(arr, tmp);
+	    if (vvp_queue_vec4*vkeys = keys_obj.peek<vvp_queue_vec4>())
+		  vkeys->sort_values(tmp, descending, flags & 2);
+	    else if (vvp_queue_real*rkeys = keys_obj.peek<vvp_queue_real>())
+		  rkeys->sort_values(tmp, descending);
+	    else if (vvp_queue_string*skeys = keys_obj.peek<vvp_queue_string>())
+		  skeys->sort_values(tmp, descending);
+	    else assert(0);
+	    array_fixed_tmp_to_v4(arr, tmp);
+      } else if (arr->vals) {
+	    vvp_darray*values = arr->vals;
+	    if (vvp_queue_vec4*vkeys = keys_obj.peek<vvp_queue_vec4>())
+		  vkeys->sort_values(*values, descending, flags & 2);
+	    else if (vvp_queue_real*rkeys = keys_obj.peek<vvp_queue_real>())
+		  rkeys->sort_values(*values, descending);
+	    else if (vvp_queue_string*skeys = keys_obj.peek<vvp_queue_string>())
+		  skeys->sort_values(*values, descending);
+	    else assert(0);
+      }
+      array_fixed_word_change(arr);
+      return true;
+}
+
 /* %sort/obj — ascending sort */
 bool of_SORT_OBJ(vthread_t /*thr*/, vvp_code_t cp)
 {
@@ -3067,6 +3212,102 @@ bool of_RSORT_PROP_OBJ(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
+/* %sort/obj/s: ascending sort, signed elements */
+bool of_SORT_OBJ_S(vthread_t /*thr*/, vvp_code_t cp)
+{
+      vvp_net_t*net = cp->net;
+
+      vvp_fun_signal_object*obj = dynamic_cast<vvp_fun_signal_object*>(net->fun);
+      assert(obj);
+
+      vvp_object_t stor = obj->get_object();
+      if (stor.test_nil()) return true;
+
+      if (vvp_queue* queue = stor.peek<vvp_queue>()) {
+	    queue->sort_elems_signed(true);
+	    return true;
+      }
+
+      vvp_darray*darray = stor.peek<vvp_darray>();
+      assert(darray);
+      darray->sort_elems_signed(true);
+
+      return true;
+}
+
+/* %sort/prop/obj/s */
+bool of_SORT_PROP_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      size_t pid = cp->number;
+
+      vvp_object_t& top = thr->peek_object();
+      vvp_cobject*cobj = top.peek<vvp_cobject>();
+      assert(cobj);
+
+      vvp_object_t arr_obj;
+      cobj->get_object(pid, arr_obj, 0);
+      if (arr_obj.test_nil()) return true;
+
+      if (vvp_queue* queue = arr_obj.peek<vvp_queue>()) {
+	    queue->sort_elems_signed(true);
+	    return true;
+      }
+
+      vvp_darray*darray = arr_obj.peek<vvp_darray>();
+      assert(darray);
+      darray->sort_elems_signed(true);
+
+      return true;
+}
+
+/* %rsort/obj/s: descending sort, signed elements */
+bool of_RSORT_OBJ_S(vthread_t /*thr*/, vvp_code_t cp)
+{
+      vvp_net_t*net = cp->net;
+
+      vvp_fun_signal_object*obj = dynamic_cast<vvp_fun_signal_object*>(net->fun);
+      assert(obj);
+
+      vvp_object_t stor = obj->get_object();
+      if (stor.test_nil()) return true;
+
+      if (vvp_queue* queue = stor.peek<vvp_queue>()) {
+	    queue->sort_elems_signed(false);
+	    return true;
+      }
+
+      vvp_darray*darray = stor.peek<vvp_darray>();
+      assert(darray);
+      darray->sort_elems_signed(false);
+
+      return true;
+}
+
+/* %rsort/prop/obj/s */
+bool of_RSORT_PROP_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      size_t pid = cp->number;
+
+      vvp_object_t& top = thr->peek_object();
+      vvp_cobject*cobj = top.peek<vvp_cobject>();
+      assert(cobj);
+
+      vvp_object_t arr_obj;
+      cobj->get_object(pid, arr_obj, 0);
+      if (arr_obj.test_nil()) return true;
+
+      if (vvp_queue* queue = arr_obj.peek<vvp_queue>()) {
+	    queue->sort_elems_signed(false);
+	    return true;
+      }
+
+      vvp_darray*darray = arr_obj.peek<vvp_darray>();
+      assert(darray);
+      darray->sort_elems_signed(false);
+
+      return true;
+}
+
 /* %shuffle/obj */
 bool of_SHUFFLE_OBJ(vthread_t /*thr*/, vvp_code_t cp)
 {
@@ -3126,6 +3367,7 @@ bool of_DELETE_TAIL(vthread_t thr, vvp_code_t cp)
       vvp_fun_signal_object*obj = dynamic_cast<vvp_fun_signal_object*> (net->fun);
       assert(obj);
 
+      if (obj->get_object().test_nil()) return true;
       vvp_queue*queue = obj->get_object().peek<vvp_queue>();
       assert(queue);
 
@@ -3390,68 +3632,98 @@ static unsigned long* divide_bits(unsigned long*ap, const unsigned long*bp, unsi
       if (btop==0 && bp[0]==0)
 	    return 0;
 
+	// Normalize the operands: shift both left until the most
+	// significant bit of the top divisor word is set. Only then
+	// is a quotient word estimated from the top divisor word at
+	// most 2 too large (Knuth, TAOCP Vol. 2, 4.3.1, Algorithm D).
+	// Without this, a small top divisor word (e.g. 65'h1_ffff...)
+	// gives a wildly large estimate and the correction loop below
+	// effectively never ends. The shifted dividend needs one more
+	// word than the input.
+      unsigned shift = 0;
+      while (((bp[btop] << shift) >> (CPU_WORD_BITS-1)) == 0)
+	    shift += 1;
+
+      unsigned long*an = new unsigned long[words+1];
+      unsigned long*bn = new unsigned long[words+1];
+      for (unsigned idx = 0 ; idx <= words ; idx += 1) {
+	    unsigned long a_hi = idx < words ? ap[idx] : 0;
+	    unsigned long b_hi = idx < words ? bp[idx] : 0;
+	    if (shift == 0) {
+		  an[idx] = a_hi;
+		  bn[idx] = b_hi;
+	    } else {
+		  unsigned long a_lo = idx > 0 ? ap[idx-1] : 0;
+		  unsigned long b_lo = idx > 0 ? bp[idx-1] : 0;
+		  an[idx] = (a_hi << shift) | (a_lo >> (CPU_WORD_BITS-shift));
+		  bn[idx] = (b_hi << shift) | (b_lo >> (CPU_WORD_BITS-shift));
+	    }
+      }
+
 	// The result array will eventually accumulate the result. The
 	// diff array is a difference that we use in the intermediate.
-      unsigned long*diff  = new unsigned long[words];
+      unsigned long*diff  = new unsigned long[btop+2];
       unsigned long*result= new unsigned long[words];
       for (unsigned idx = 0 ; idx < words ; idx += 1)
 	    result[idx] = 0;
 
       for (unsigned cur = words-btop ; cur > 0 ; cur -= 1) {
 	    unsigned cur_ptr = cur-1;
+
+	      // The partial remainder an[cur_ptr..] is less than
+	      // bn<<(cur_ptr+1), so its top word is <= bn[btop].
+	    unsigned long high = an[cur_ptr+btop+1];
 	    unsigned long cur_res;
-	    if (ap[cur_ptr+btop] >= bp[btop]) {
-		  unsigned long high = 0;
-		  if (cur_ptr+btop+1 < words)
-			high = ap[cur_ptr+btop+1];
-		  cur_res = divide2words(ap[cur_ptr+btop], bp[btop], high);
+	    if (high >= bn[btop])
+		  cur_res = ULONG_MAX;
+	    else
+		  cur_res = divide2words(an[cur_ptr+btop], bn[btop], high);
 
-	    } else if (cur_ptr+btop+1 >= words) {
+	    if (cur_res == 0)
 		  continue;
-
-	    } else if (ap[cur_ptr+btop+1] == 0) {
-		  continue;
-
-	    } else {
-		  cur_res = divide2words(ap[cur_ptr+btop], bp[btop],
-					 ap[cur_ptr+btop+1]);
-	    }
 
 	      // cur_res is a guesstimate of the result this far. It
-	      // may be 1 too big. (But it will also be >0) Try it,
-	      // and if the difference comes out negative, then adjust.
+	      // may be up to 2 too big. Try it, and if the difference
+	      // comes out negative, then adjust.
 
-	      // diff = (bp * cur_res)  << cur_ptr;
-	    multiply_array_imm(diff+cur_ptr, bp, words-cur_ptr, cur_res);
-	      // ap -= diff
+	      // diff = bn * cur_res;
+	    multiply_array_imm(diff, bn, btop+2, cur_res);
+	      // an -= diff << cur_ptr
 	    unsigned long carry = 1;
-	    for (unsigned idx = cur_ptr ; idx < words ; idx += 1)
-		  ap[idx] = add_with_carry(ap[idx], ~diff[idx], carry);
+	    for (unsigned idx = 0 ; idx < btop+2 ; idx += 1)
+		  an[cur_ptr+idx] = add_with_carry(an[cur_ptr+idx], ~diff[idx], carry);
 
-	      // ap has the diff subtracted out of it. If cur_res was
-	      // too large, then ap will turn negative. (We easily
-	      // tell that ap turned negative by looking at
+	      // an has the diff subtracted out of it. If cur_res was
+	      // too large, then an will turn negative. (We easily
+	      // tell that an turned negative by looking at
 	      // carry&1. If it is 0, then it is *negative*.) In that
-	      // case, we know that cur_res was too large by 1. Correct by
-	      // adding 1b back in and reducing cur_res.
+	      // case, add bn back in and reduce cur_res.
 	    if ((carry&1) == 0) {
 		    // Keep adding b back in until the remainder
 		    // becomes positive again.
 		  do {
 			cur_res -= 1;
 			carry = 0;
-			for (unsigned idx = cur_ptr ; idx < words ; idx += 1)
-			      ap[idx] = add_with_carry(ap[idx], bp[idx-cur_ptr], carry);
+			for (unsigned idx = 0 ; idx < btop+2 ; idx += 1)
+			      an[cur_ptr+idx] = add_with_carry(an[cur_ptr+idx], bn[idx], carry);
 		  } while (carry == 0);
 	    }
 
 	    result[cur_ptr] = cur_res;
       }
 
-	// Now ap contains the remainder and result contains the
-	// desired result. We should find that:
+	// Undo the normalization to leave the remainder in ap. We
+	// should find that:
 	//  input-a = bp * result + ap;
+      for (unsigned idx = 0 ; idx < words ; idx += 1) {
+	    if (shift == 0)
+		  ap[idx] = an[idx];
+	    else
+		  ap[idx] = (an[idx] >> shift) | (an[idx+1] << (CPU_WORD_BITS-shift));
+      }
 
+      delete[]an;
+      delete[]bn;
       delete[]diff;
       return result;
 }
@@ -4558,6 +4830,14 @@ bool of_LOAD_DAR_STR(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %load/dar/obj <array-label>;
+ */
+bool of_LOAD_DAR_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return load_dar<vvp_object_t>(thr, cp);
+}
+
+/*
  * %load/dar/vec4 <array-label>;
  */
 bool of_LOAD_DAR_VEC4(vthread_t thr, vvp_code_t cp)
@@ -5301,6 +5581,8 @@ bool of_NEW_DARRAY(vthread_t thr, vvp_code_t cp)
 	    obj = new vvp_darray_real(size);
       } else if (strcmp(text,"S") == 0) {
 	    obj = new vvp_darray_string(size);
+      } else if (strcmp(text,"o") == 0) {
+	    obj = new vvp_darray_object(size);
       } else {
 	    cerr << get_fileline()
 	         << "Internal error: Unsupported dynamic array type: "
@@ -5484,29 +5766,10 @@ static bool of_POW_base(vthread_t thr, bool signed_flag)
 	    return true;
       }
 
-	// Is the exponent negative? If so, table 5-6 in IEEE1364-2005
+	// Is the exponent negative? If so, table 11-4 in IEEE1800-2023
 	// defines what value is returned.
       if (signed_flag && yv2.value(yv2.size()-1)) {
-	    int a_val;
-	    vvp_bit4_t pad = BIT4_0, lsb = BIT4_0;
-	    if (vector2_to_value(xv2, a_val, true)) {
-		  if (a_val == 0) {
-			pad = BIT4_X; lsb = BIT4_X;
-		  }
-		  if (a_val == 1) {
-			pad = BIT4_0; lsb = BIT4_1;
-		  }
-		  if (a_val == -1) {
-			if (yv2.value(0)) {
-			      pad = BIT4_1; lsb = BIT4_1;
-			} else {
-			      pad = BIT4_0; lsb = BIT4_1;
-			}
-		  }
-	    }
-	    vvp_vector4_t tmp (wid, pad);
-	    tmp.set_bit(0, lsb);
-	    thr->push_vec4(tmp);
+	    thr->push_vec4(pow_negative_exponent(xv2, yv2.value(0), wid));
 	    return true;
       }
 
@@ -5822,6 +6085,14 @@ bool of_QINSERT_STR(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %qinsert/obj <var-label>, <max-idx>
+ */
+bool of_QINSERT_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return qinsert<vvp_object_t, vvp_queue_object>(thr, cp);
+}
+
+/*
  * %qinsert/v <var-label>
  */
 bool of_QINSERT_V(vthread_t thr, vvp_code_t cp)
@@ -5910,6 +6181,11 @@ inline void push_value(vthread_t thr, const string&value, unsigned)
       thr->push_str(value);
 }
 
+inline void push_value(vthread_t thr, const vvp_object_t&value, unsigned)
+{
+      thr->push_object(value);
+}
+
 inline void push_value(vthread_t thr, const vvp_vector4_t&value, unsigned wid)
 {
       assert(wid == value.size());
@@ -5972,6 +6248,14 @@ bool of_QPOP_B_STR(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %qpop/b/obj <var-label>
+ */
+bool of_QPOP_B_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return qpop_b<vvp_object_t, vvp_queue_object>(thr, cp);
+}
+
+/*
  * %qpop/b/v <var-label>
  */
 bool of_QPOP_B_V(vthread_t thr, vvp_code_t cp)
@@ -6007,6 +6291,14 @@ bool of_QPOP_F_REAL(vthread_t thr, vvp_code_t cp)
 bool of_QPOP_F_STR(vthread_t thr, vvp_code_t cp)
 {
       return qpop_f<string, vvp_queue_string>(thr, cp);
+}
+
+/*
+ * %qpop/f/obj <var-label>
+ */
+bool of_QPOP_F_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return qpop_f<vvp_object_t, vvp_queue_object>(thr, cp);
 }
 
 /*
@@ -6549,6 +6841,11 @@ inline static string get_darray_type(double&)
       return "darray<real>";
 }
 
+inline static string get_darray_type(vvp_object_t&)
+{
+      return "darray<object>";
+}
+
 inline static string get_darray_type(string&)
 {
       return "darray<string>";
@@ -6574,6 +6871,11 @@ inline static void dar_pop_value(vthread_t thr, double&value)
 inline static void dar_pop_value(vthread_t thr, string&value)
 {
       value = thr->pop_str();
+}
+
+inline static void dar_pop_value(vthread_t thr, vvp_object_t&value)
+{
+      thr->pop_object(value);
 }
 
 inline static void dar_pop_value(vthread_t thr, vvp_vector4_t&value)
@@ -6652,6 +6954,14 @@ bool of_STORE_DAR_R(vthread_t thr, vvp_code_t cp)
 bool of_STORE_DAR_STR(vthread_t thr, vvp_code_t cp)
 {
       return store_dar<string>(thr, cp);
+}
+
+/*
+ * %store/dar/obj <var>
+ */
+bool of_STORE_DAR_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return store_dar<vvp_object_t>(thr, cp);
 }
 
 /*
@@ -7136,7 +7446,8 @@ static vvp_queue_vec4* queue_find_first_last_to_queue_src(SRC* src,
 
 /* min()/max() return one element with the selected extremum. */
 template <class SRC>
-static vvp_queue_vec4* queue_run_min_max_src(SRC* src, unsigned wid, bool want_max)
+static vvp_queue_vec4* queue_run_min_max_src(SRC* src, unsigned wid,
+					     bool want_max, bool is_signed)
 {
       vvp_queue_vec4* dst = new vvp_queue_vec4(wid);
       if (!src || src->get_size() == 0) return dst;
@@ -7149,13 +7460,285 @@ static vvp_queue_vec4* queue_run_min_max_src(SRC* src, unsigned wid, bool want_m
 	    vvp_vector4_t vi(wid);
 	    src->get_word(i, vi);
 
-	    vvp_bit4_t ge = compare_gtge(vi, best, BIT4_1);
+	    vvp_bit4_t ge = is_signed ? compare_gtge_signed(vi, best, BIT4_1)
+				      : compare_gtge(vi, best, BIT4_1);
 	    bool replace = want_max ? (ge == BIT4_1) : (ge == BIT4_0);
 	    if (replace) best = vi;
       }
 
       dst->push_back(best, 0);
       return dst;
+}
+
+template <class SRC> static vvp_queue_real*
+queue_run_unique_real_src(SRC* src)
+{
+      vvp_queue_real* dst = new vvp_queue_real();
+      if (!src) return dst;
+      size_t n = src->get_size();
+      for (size_t i = 0; i < n; i += 1) {
+	    double vi;
+	    src->get_word(i, vi);
+	    bool seen = false;
+	    for (size_t j = 0; j < i; j += 1) {
+		  double vj;
+		  src->get_word(j, vj);
+		  if (vi == vj) { seen = true; break; }
+	    }
+	    if (seen) continue;
+	    dst->push_back(vi, 0);
+      }
+      return dst;
+}
+
+
+template <class SRC> static vvp_queue_string*
+queue_run_unique_string_src(SRC* src)
+{
+      vvp_queue_string* dst = new vvp_queue_string();
+      if (!src) return dst;
+      size_t n = src->get_size();
+      for (size_t i = 0; i < n; i += 1) {
+	    std::string vi;
+	    src->get_word(i, vi);
+	    bool seen = false;
+	    for (size_t j = 0; j < i; j += 1) {
+		  std::string vj;
+		  src->get_word(j, vj);
+		  if (vi == vj) { seen = true; break; }
+	    }
+	    if (seen) continue;
+	    dst->push_back(vi, 0);
+      }
+      return dst;
+}
+
+
+/* Element kind of a queue/dynamic array: 0 vec4, 1 real, 2 string. */
+static int queue_darray_elem_kind(vvp_darray* da)
+{
+      if (!da) return 0;
+      if (dynamic_cast<vvp_queue_real*>(da) ||
+	  dynamic_cast<vvp_darray_real*>(da)) return 1;
+      if (dynamic_cast<vvp_queue_string*>(da) ||
+	  dynamic_cast<vvp_darray_string*>(da)) return 2;
+      return 0;
+}
+
+/* Indices of the first element of each distinct key value. vec4 keys use
+   case equality, so X and Z each form their own group. */
+static void queue_key_first_indices(vvp_darray* keys, unsigned key_wid,
+				    int key_kind, std::vector<size_t>&out)
+{
+      if (!keys) return;
+      size_t n = keys->get_size();
+      for (size_t i = 0; i < n; i += 1) {
+	    bool seen = false;
+	    if (key_kind == 1) {
+		  double vi;
+		  keys->get_word(i, vi);
+		  for (size_t j = 0; j < i; j += 1) {
+			double vj;
+			keys->get_word(j, vj);
+			if (vi == vj) { seen = true; break; }
+		  }
+	    } else if (key_kind == 2) {
+		  std::string vi;
+		  keys->get_word(i, vi);
+		  for (size_t j = 0; j < i; j += 1) {
+			std::string vj;
+			keys->get_word(j, vj);
+			if (vi == vj) { seen = true; break; }
+		  }
+	    } else {
+		  vvp_vector4_t vi(key_wid);
+		  keys->get_word(i, vi);
+		  for (size_t j = 0; j < i; j += 1) {
+			vvp_vector4_t vj(key_wid);
+			keys->get_word(j, vj);
+			if (vi.eeq(vj)) { seen = true; break; }
+		  }
+	    }
+	    if (!seen) out.push_back(i);
+      }
+}
+
+/* Collect the source elements at the given indices into a new queue. */
+static vvp_object_t queue_gather_indices(vvp_darray* src,
+					 const std::vector<size_t>&idx,
+					 unsigned elem_wid, int elem_kind)
+{
+      if (elem_kind == 1) {
+	    vvp_queue_real* dst = new vvp_queue_real();
+	    if (src) for (size_t k = 0; k < idx.size(); k += 1) {
+		  double val;
+		  src->get_word(idx[k], val);
+		  dst->push_back(val, 0);
+	    }
+	    return vvp_object_t(dst);
+      }
+      if (elem_kind == 2) {
+	    vvp_queue_string* dst = new vvp_queue_string();
+	    if (src) for (size_t k = 0; k < idx.size(); k += 1) {
+		  std::string val;
+		  src->get_word(idx[k], val);
+		  dst->push_back(val, 0);
+	    }
+	    return vvp_object_t(dst);
+      }
+      vvp_queue_vec4* dst = new vvp_queue_vec4(elem_wid);
+      if (src) for (size_t k = 0; k < idx.size(); k += 1) {
+	    vvp_vector4_t val(elem_wid);
+	    src->get_word(idx[k], val);
+	    dst->push_back(val, 0);
+      }
+      return vvp_object_t(dst);
+}
+
+template <class SRC> static vvp_queue_real*
+queue_run_min_max_real_src(SRC* src, bool want_max)
+{
+      vvp_queue_real* dst = new vvp_queue_real();
+      if (!src || src->get_size() == 0) return dst;
+      double best;
+      src->get_word(0, best);
+      size_t n = src->get_size();
+      for (size_t i = 1; i < n; i += 1) {
+	    double v;
+	    src->get_word(i, v);
+	    bool replace = want_max ? (v > best) : (v < best);
+	    if (replace) best = v;
+      }
+      dst->push_back(best, 0);
+      return dst;
+}
+
+template <class SRC> static vvp_queue_string*
+queue_run_min_max_string_src(SRC* src, bool want_max)
+{
+      vvp_queue_string* dst = new vvp_queue_string();
+      if (!src || src->get_size() == 0) return dst;
+      std::string best;
+      src->get_word(0, best);
+      size_t n = src->get_size();
+      for (size_t i = 1; i < n; i += 1) {
+	    std::string v;
+	    src->get_word(i, v);
+	    bool replace = want_max ? (v > best) : (v < best);
+	    if (replace) best = v;
+      }
+      dst->push_back(best, 0);
+      return dst;
+}
+
+bool of_QUEUE_UNIQUE_OBJ_R(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_real* dst;
+      vvp_queue_real* q = dynamic_cast<vvp_queue_real*>(dsrc);
+      if (q) {
+	    dst = queue_run_unique_real_src(q);
+      } else {
+	    vvp_darray_real* a = dynamic_cast<vvp_darray_real*>(dsrc);
+	    dst = a ? queue_run_unique_real_src(a) : new vvp_queue_real();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_UNIQUE_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_string* dst;
+      vvp_queue_string* q = dynamic_cast<vvp_queue_string*>(dsrc);
+      if (q) {
+	    dst = queue_run_unique_string_src(q);
+      } else {
+	    vvp_darray_string* a = dynamic_cast<vvp_darray_string*>(dsrc);
+	    dst = a ? queue_run_unique_string_src(a) : new vvp_queue_string();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_MIN_OBJ_R(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_real* dst;
+      vvp_queue_real* q = dynamic_cast<vvp_queue_real*>(dsrc);
+      if (q) {
+	    dst = queue_run_min_max_real_src(q, false);
+      } else {
+	    vvp_darray_real* a = dynamic_cast<vvp_darray_real*>(dsrc);
+	    dst = a ? queue_run_min_max_real_src(a, false) : new vvp_queue_real();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_MIN_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_string* dst;
+      vvp_queue_string* q = dynamic_cast<vvp_queue_string*>(dsrc);
+      if (q) {
+	    dst = queue_run_min_max_string_src(q, false);
+      } else {
+	    vvp_darray_string* a = dynamic_cast<vvp_darray_string*>(dsrc);
+	    dst = a ? queue_run_min_max_string_src(a, false)
+		    : new vvp_queue_string();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_MAX_OBJ_R(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_real* dst;
+      vvp_queue_real* q = dynamic_cast<vvp_queue_real*>(dsrc);
+      if (q) {
+	    dst = queue_run_min_max_real_src(q, true);
+      } else {
+	    vvp_darray_real* a = dynamic_cast<vvp_darray_real*>(dsrc);
+	    dst = a ? queue_run_min_max_real_src(a, true) : new vvp_queue_real();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_MAX_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+      vvp_darray* dsrc = src_obj.peek<vvp_darray>();
+      vvp_queue_string* dst;
+      vvp_queue_string* q = dynamic_cast<vvp_queue_string*>(dsrc);
+      if (q) {
+	    dst = queue_run_min_max_string_src(q, true);
+      } else {
+	    vvp_darray_string* a = dynamic_cast<vvp_darray_string*>(dsrc);
+	    dst = a ? queue_run_min_max_string_src(a, true)
+		    : new vvp_queue_string();
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
 }
 
 bool of_QUEUE_FIND_V(vthread_t thr, vvp_code_t cp)
@@ -7420,7 +8003,8 @@ bool of_QUEUE_FIND_LAST_INDEX_PROP_V(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
-bool of_QUEUE_MIN_V(vthread_t thr, vvp_code_t cp)
+static void queue_minmax_v_impl(vthread_t thr, vvp_code_t cp, bool want_max,
+				bool is_signed)
 {
       vvp_net_t* net = cp->net;
       unsigned wid = cp->bit_idx[0];
@@ -7428,103 +8012,122 @@ bool of_QUEUE_MIN_V(vthread_t thr, vvp_code_t cp)
       vvp_darray* dsrc = 0;
       get_queue_or_darray_vec4_from_net(thr, net, qsrc, dsrc);
       vvp_queue_vec4* dst;
-      if (qsrc) dst = queue_run_min_max_src(qsrc, wid, false);
-      else if (dsrc) dst = queue_run_min_max_src(dsrc, wid, false);
+      if (qsrc) dst = queue_run_min_max_src(qsrc, wid, want_max, is_signed);
+      else if (dsrc) dst = queue_run_min_max_src(dsrc, wid, want_max, is_signed);
       else {
 	    vvp_queue* src_q = get_queue_object<vvp_queue_vec4>(thr, net);
 	    vvp_queue_vec4* src = dynamic_cast<vvp_queue_vec4*>(src_q);
-	    dst = queue_run_min_max_src(src, wid, false);
+	    dst = queue_run_min_max_src(src, wid, want_max, is_signed);
       }
       thr->push_object(vvp_object_t(dst));
+}
+
+static void queue_minmax_obj_v_impl(vthread_t thr, vvp_code_t cp,
+				    bool want_max, bool is_signed)
+{
+      unsigned wid = cp->bit_idx[0];
+      vvp_object_t src_obj;
+      thr->pop_object(src_obj);
+
+      vvp_queue_vec4* qsrc = 0;
+      vvp_darray* dsrc = 0;
+      get_queue_or_darray_vec4_from_object(src_obj, wid, qsrc, dsrc);
+      vvp_queue_vec4* dst =
+	    qsrc ? queue_run_min_max_src(qsrc, wid, want_max, is_signed)
+		 : queue_run_min_max_src(dsrc, wid, want_max, is_signed);
+      thr->push_object(vvp_object_t(dst));
+}
+
+static void queue_minmax_prop_v_impl(vthread_t thr, vvp_code_t cp,
+				     bool want_max, bool is_signed)
+{
+      size_t pid = cp->number;
+      unsigned wid = cp->bit_idx[0];
+
+      vvp_object_t& top = thr->peek_object();
+      vvp_cobject*cobj = top.peek<vvp_cobject>();
+      assert(cobj);
+
+      vvp_object_t qobj;
+      cobj->get_object(pid, qobj, 0);
+      vvp_queue_vec4* qsrc = 0;
+      vvp_darray* dsrc = 0;
+      get_queue_or_darray_vec4_from_object(qobj, wid, qsrc, dsrc);
+      vvp_queue_vec4* dst =
+	    qsrc ? queue_run_min_max_src(qsrc, wid, want_max, is_signed)
+		 : queue_run_min_max_src(dsrc, wid, want_max, is_signed);
+      thr->push_object(vvp_object_t(dst));
+}
+
+bool of_QUEUE_MIN_V(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_v_impl(thr, cp, false, false);
+      return true;
+}
+
+bool of_QUEUE_MIN_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_v_impl(thr, cp, false, true);
       return true;
 }
 
 bool of_QUEUE_MIN_OBJ_V(vthread_t thr, vvp_code_t cp)
 {
-      unsigned wid = cp->bit_idx[0];
-      vvp_object_t src_obj;
-      thr->pop_object(src_obj);
+      queue_minmax_obj_v_impl(thr, cp, false, false);
+      return true;
+}
 
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_object(src_obj, wid, qsrc, dsrc);
-      vvp_queue_vec4* dst = qsrc ? queue_run_min_max_src(qsrc, wid, false)
-				 : queue_run_min_max_src(dsrc, wid, false);
-      thr->push_object(vvp_object_t(dst));
+bool of_QUEUE_MIN_OBJ_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_obj_v_impl(thr, cp, false, true);
       return true;
 }
 
 bool of_QUEUE_MIN_PROP_V(vthread_t thr, vvp_code_t cp)
 {
-      size_t pid = cp->number;
-      unsigned wid = cp->bit_idx[0];
+      queue_minmax_prop_v_impl(thr, cp, false, false);
+      return true;
+}
 
-      vvp_object_t& top = thr->peek_object();
-      vvp_cobject*cobj = top.peek<vvp_cobject>();
-      assert(cobj);
-
-      vvp_object_t qobj;
-      cobj->get_object(pid, qobj, 0);
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_object(qobj, wid, qsrc, dsrc);
-      vvp_queue_vec4* dst = qsrc ? queue_run_min_max_src(qsrc, wid, false)
-				 : queue_run_min_max_src(dsrc, wid, false);
-      thr->push_object(vvp_object_t(dst));
+bool of_QUEUE_MIN_PROP_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_prop_v_impl(thr, cp, false, true);
       return true;
 }
 
 bool of_QUEUE_MAX_V(vthread_t thr, vvp_code_t cp)
 {
-      vvp_net_t* net = cp->net;
-      unsigned wid = cp->bit_idx[0];
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_net(thr, net, qsrc, dsrc);
-      vvp_queue_vec4* dst;
-      if (qsrc) dst = queue_run_min_max_src(qsrc, wid, true);
-      else if (dsrc) dst = queue_run_min_max_src(dsrc, wid, true);
-      else {
-	    vvp_queue* src_q = get_queue_object<vvp_queue_vec4>(thr, net);
-	    vvp_queue_vec4* src = dynamic_cast<vvp_queue_vec4*>(src_q);
-	    dst = queue_run_min_max_src(src, wid, true);
-      }
-      thr->push_object(vvp_object_t(dst));
+      queue_minmax_v_impl(thr, cp, true, false);
+      return true;
+}
+
+bool of_QUEUE_MAX_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_v_impl(thr, cp, true, true);
       return true;
 }
 
 bool of_QUEUE_MAX_OBJ_V(vthread_t thr, vvp_code_t cp)
 {
-      unsigned wid = cp->bit_idx[0];
-      vvp_object_t src_obj;
-      thr->pop_object(src_obj);
+      queue_minmax_obj_v_impl(thr, cp, true, false);
+      return true;
+}
 
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_object(src_obj, wid, qsrc, dsrc);
-      vvp_queue_vec4* dst = qsrc ? queue_run_min_max_src(qsrc, wid, true)
-				 : queue_run_min_max_src(dsrc, wid, true);
-      thr->push_object(vvp_object_t(dst));
+bool of_QUEUE_MAX_OBJ_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_obj_v_impl(thr, cp, true, true);
       return true;
 }
 
 bool of_QUEUE_MAX_PROP_V(vthread_t thr, vvp_code_t cp)
 {
-      size_t pid = cp->number;
-      unsigned wid = cp->bit_idx[0];
+      queue_minmax_prop_v_impl(thr, cp, true, false);
+      return true;
+}
 
-      vvp_object_t& top = thr->peek_object();
-      vvp_cobject*cobj = top.peek<vvp_cobject>();
-      assert(cobj);
-
-      vvp_object_t qobj;
-      cobj->get_object(pid, qobj, 0);
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_object(qobj, wid, qsrc, dsrc);
-      vvp_queue_vec4* dst = qsrc ? queue_run_min_max_src(qsrc, wid, true)
-				 : queue_run_min_max_src(dsrc, wid, true);
-      thr->push_object(vvp_object_t(dst));
+bool of_QUEUE_MAX_PROP_V_S(vthread_t thr, vvp_code_t cp)
+{
+      queue_minmax_prop_v_impl(thr, cp, true, true);
       return true;
 }
 
@@ -7555,6 +8158,84 @@ bool of_QUEUE_UNIQUE_INDEX_OBJ_V(vthread_t thr, vvp_code_t cp)
       vvp_queue_vec4* dst = qsrc ? queue_run_unique_src(qsrc, wid, true)
 				 : queue_run_unique_src(dsrc, wid, true);
       thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+/* First-occurrence indices of distinct real or string key values. */
+static bool queue_unique_index_obj(vthread_t thr, int key_kind)
+{
+      vvp_object_t keys_obj;
+      thr->pop_object(keys_obj);
+      vvp_darray* keys = keys_obj.peek<vvp_darray>();
+      std::vector<size_t> idx;
+      queue_key_first_indices(keys, 0, key_kind, idx);
+      vvp_queue_vec4* dst = new vvp_queue_vec4(32);
+      for (size_t k = 0; k < idx.size(); k += 1) {
+	    dst->push_back(queue_unique_ulong_to_vec4((unsigned long)idx[k], 32), 0);
+      }
+      thr->push_object(vvp_object_t(dst));
+      return true;
+}
+
+bool of_QUEUE_UNIQUE_INDEX_OBJ_R(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      return queue_unique_index_obj(thr, 1);
+}
+
+bool of_QUEUE_UNIQUE_INDEX_OBJ_S(vthread_t thr, vvp_code_t cp)
+{
+      (void) cp;
+      return queue_unique_index_obj(thr, 2);
+}
+
+/* %queue/unique/with/v <elem_wid>, <key_wid>
+   Group source elements by the with-expression values on the object stack
+   and return the first element of each group. */
+bool of_QUEUE_UNIQUE_WITH_V(vthread_t thr, vvp_code_t cp)
+{
+      unsigned elem_wid = cp->bit_idx[0];
+      unsigned key_wid = cp->bit_idx[1];
+      vvp_object_t keys_obj;
+      thr->pop_object(keys_obj);
+      vvp_darray* keys = keys_obj.peek<vvp_darray>();
+      std::vector<size_t> idx;
+      queue_key_first_indices(keys, key_wid, queue_darray_elem_kind(keys), idx);
+
+      vvp_fun_signal_object* os =
+	    dynamic_cast<vvp_fun_signal_object*>(cp->net->fun);
+      assert(os);
+      vvp_object_t top = os->get_object();
+      vvp_darray* src = top.peek<vvp_darray>();
+      thr->push_object(queue_gather_indices(src, idx, elem_wid,
+					    queue_darray_elem_kind(src)));
+      return true;
+}
+
+/* %queue/unique/with/prop/v <pid>, <elem_wid>, <key_wid>
+   Same, for a queue/dynamic-array class property. The class object is
+   beneath the key queue on the object stack and is left in place. */
+bool of_QUEUE_UNIQUE_WITH_PROP_V(vthread_t thr, vvp_code_t cp)
+{
+      size_t pid = cp->number;
+      unsigned elem_wid = cp->bit_idx[0];
+      unsigned key_wid = cp->bit_idx[1];
+      vvp_object_t keys_obj;
+      thr->pop_object(keys_obj);
+      vvp_darray* keys = keys_obj.peek<vvp_darray>();
+      std::vector<size_t> idx;
+      queue_key_first_indices(keys, key_wid, queue_darray_elem_kind(keys), idx);
+
+      vvp_darray* src = 0;
+      vvp_object_t& top = thr->peek_object();
+      vvp_cobject* cobj = top.peek<vvp_cobject>();
+      if (cobj) {
+	    vvp_object_t pobj;
+	    cobj->get_object(pid, pobj, 0);
+	    src = pobj.peek<vvp_darray>();
+      }
+      thr->push_object(queue_gather_indices(src, idx, elem_wid,
+					    queue_darray_elem_kind(src)));
       return true;
 }
 
@@ -7666,14 +8347,15 @@ bool of_PROP_QUEUE_SIZE(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
-bool of_QUEUE_SIZE_V(vthread_t thr, vvp_code_t cp)
+bool of_QUEUE_SIZE(vthread_t thr, vvp_code_t cp)
 {
       vvp_net_t* net = cp->net;
-      vvp_queue_vec4* qsrc = 0;
-      vvp_darray* dsrc = 0;
-      get_queue_or_darray_vec4_from_net(thr, net, qsrc, dsrc);
-      size_t sz =
-	    qsrc ? qsrc->get_size() : (dsrc ? dsrc->get_size() : 0);
+      vvp_fun_signal_object* obj =
+	    dynamic_cast<vvp_fun_signal_object*>(net->fun);
+      assert(obj);
+      vvp_object_t top = obj->get_object();
+      const vvp_darray* src = top.peek<vvp_darray>();
+      size_t sz = src ? src->get_size() : 0;
 
       vvp_vector4_t val(32, BIT4_0);
       unsigned long ul = sz;
@@ -7880,17 +8562,34 @@ bool of_PUSH_IX_VEC4(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
-/* Create an empty accumulator queue. The element type operand selects
-   vec4 (0), real (1) or string (2); width applies to vec4 only. */
+/* The width applies to vec4 queues only. */
+static vvp_queue* new_empty_queue(const char*type, unsigned wid)
+{
+      if (type && strcmp(type, "real") == 0)
+	    return new vvp_queue_real();
+      if (type && strcmp(type, "string") == 0)
+	    return new vvp_queue_string();
+      if (type && strcmp(type, "object") == 0)
+	    return new vvp_queue_object();
+      return new vvp_queue_vec4(wid);
+}
+
 bool of_QUEUE_NEW_EMPTY(vthread_t thr, vvp_code_t cp)
 {
-      vvp_queue* q;
-      switch (cp->number) {
-	  case 1: q = new vvp_queue_real(); break;
-	  case 2: q = new vvp_queue_string(); break;
-	  default: q = new vvp_queue_vec4(cp->bit_idx[0]); break;
-      }
-      thr->push_object(vvp_object_t(q));
+      thr->push_object(vvp_object_t(new_empty_queue(cp->text, cp->bit_idx[0])));
+      return true;
+}
+
+/* %queue/copy <wid>, <max-size>, <type>
+   Replace the source on the stack with a private queue of the target type. */
+bool of_QUEUE_COPY(vthread_t thr, vvp_code_t cp)
+{
+      vvp_object_t src;
+      thr->pop_object(src);
+      vvp_queue*queue = new_empty_queue(cp->text, cp->bit_idx[0]);
+      if (!src.test_nil())
+	    queue->copy_elems(src, cp->bit_idx[1]);
+      thr->push_object(vvp_object_t(queue));
       return true;
 }
 
@@ -8002,6 +8701,14 @@ bool of_STORE_QB_STR(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %store/qb/obj <var-label>, <max-idx>
+ */
+bool of_STORE_QB_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return store_qb<vvp_object_t, vvp_queue_object>(thr, cp);
+}
+
+/*
  * %store/qb/v <var-label>, <max-idx>, <wid>
  */
 bool of_STORE_QB_V(vthread_t thr, vvp_code_t cp)
@@ -8060,6 +8767,14 @@ bool of_STORE_QDAR_R(vthread_t thr, vvp_code_t cp)
 bool of_STORE_QDAR_STR(vthread_t thr, vvp_code_t cp)
 {
       return store_qdar<string, vvp_queue_string>(thr, cp);
+}
+
+/*
+ * %store/qdar/obj <var>, idx
+ */
+bool of_STORE_QDAR_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return store_qdar<vvp_object_t, vvp_queue_object>(thr, cp);
 }
 
 /*
@@ -8138,6 +8853,14 @@ bool of_STORE_QF_STR(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %store/qf/obj <var-label>, <max-idx>
+ */
+bool of_STORE_QF_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return store_qf<vvp_object_t, vvp_queue_object>(thr, cp);
+}
+
+/*
  * %store/qb/v <var-label>, <max-idx>, <wid>
  */
 bool of_STORE_QF_V(vthread_t thr, vvp_code_t cp)
@@ -8177,6 +8900,11 @@ bool of_STORE_QOBJ_R(vthread_t thr, vvp_code_t cp)
 bool of_STORE_QOBJ_STR(vthread_t thr, vvp_code_t cp)
 {
       return store_qobj<string, vvp_queue_string>(thr, cp);
+}
+
+bool of_STORE_QOBJ_OBJ(vthread_t thr, vvp_code_t cp)
+{
+      return store_qobj<vvp_object_t, vvp_queue_object>(thr, cp);
 }
 
 bool of_STORE_QOBJ_V(vthread_t thr, vvp_code_t cp)
@@ -8588,7 +9316,7 @@ bool of_UPARR_PRODUCT_REAL(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
-bool of_UPARR_PRODUCT_OBJ_REAL(vthread_t thr, vvp_code_t cp)
+bool of_UPARR_PRODUCT_OBJ_REAL(vthread_t thr, vvp_code_t)
 {
       vvp_object_t src;
       thr->pop_object(src);
@@ -8647,7 +9375,7 @@ bool of_UPARR_SUM_REAL(vthread_t thr, vvp_code_t cp)
       return true;
 }
 
-bool of_UPARR_SUM_OBJ_REAL(vthread_t thr, vvp_code_t cp)
+bool of_UPARR_SUM_OBJ_REAL(vthread_t thr, vvp_code_t)
 {
       vvp_object_t src;
       thr->pop_object(src);
@@ -9025,6 +9753,171 @@ bool of_STORE_VIF(vthread_t thr, vvp_code_t cp)
 }
 
 /*
+ * %assign/vif <name>, <file>, <line>
+ *
+ * Schedule a nonblocking write of the value on the stack to the
+ * member. The top of the vector stack is the delay. For a vector
+ * member, the offset of the part that is written is below it, and the
+ * value is below the offset.
+ */
+bool of_ASSIGN_VIF(vthread_t thr, vvp_code_t cp)
+{
+      vif_member_s member;
+      if (!vif_member(thr, cp, member))
+	    return false;
+
+      vvp_time64_t del = 0;
+      vvp_vector4_t del_val = thr->pop_vec4();
+      vector4_to_value(del_val, del, false);
+
+      switch (member.kind) {
+	  case vif_member_s::VEC4: {
+		int64_t off;
+		bool off_ok = vif_pop_offset(thr, off);
+		vvp_vector4_t val = thr->pop_vec4();
+		const vvp_signal_value*sig = dynamic_cast<vvp_signal_value*> (member.net->fil);
+		assert(sig);
+		unsigned sig_wid = sig->value_size();
+		if (!off_ok || !resize_rval_vec(val, off, sig_wid))
+		      break;
+		schedule_assign_vector(vvp_net_ptr_t(member.net, 0), off, sig_wid,
+				       val, del);
+		break;
+	  }
+	  case vif_member_s::REAL: {
+		s_vpi_time tim;
+		tim.type = vpiSimTime;
+		vpip_time_to_timestruct(&tim, del);
+		t_vpi_value val;
+		val.format = vpiRealVal;
+		val.value.real = thr->pop_real();
+		vpi_put_value(member.handle, &val, &tim, vpiTransportDelay);
+		break;
+	  }
+	  default:
+	    assert(0);
+      }
+
+      return true;
+}
+
+/*
+ * The events of the members that the next %wait/vif waits for. They
+ * are collected by %event/vif instructions that come right before the
+ * %wait/vif, so there is no other thread in between.
+ */
+static std::vector<vvp_net_t*> vif_pending_events;
+
+/*
+ * %event/vif <name>, <file>, <line>
+ *
+ * Find the event of the member. The top of the vector stack is the
+ * edge (0: any change, 1: posedge, 2: negedge, 3: edge). The member is
+ * only known at run time, so the edge functors are made here, on first
+ * use. There is one for each member net and edge type. A named event
+ * is its own event.
+ */
+bool of_EVENT_VIF(vthread_t thr, vvp_code_t cp)
+{
+      static std::map<std::pair<vvp_net_t*,unsigned>,vvp_net_t*> events;
+
+      uint32_t edg = 0;
+      vvp_vector4_t edge_val = thr->pop_vec4();
+      vector4_to_value(edge_val, edg, false);
+      assert(edg < 4);
+
+      vif_member_s member;
+      if (!vif_member(thr, cp, member)) {
+	    vif_pending_events.clear();
+	    return false;
+      }
+
+      if (member.kind == vif_member_s::EVENT) {
+	    vif_pending_events.push_back(member.net);
+	    return true;
+      }
+
+      vvp_net_t*&event = events[std::make_pair(member.net, (unsigned)edg)];
+      if (event == 0) {
+	    static const vvp_fun_edge::edge_t edges[] =
+		  { vvp_edge_none, vvp_edge_posedge, vvp_edge_negedge, vvp_edge_edge };
+
+	    event = new vvp_net_t;
+	    if (edg == 0)
+		  event->fun = new vvp_fun_anyedge_sa;
+	    else
+		  event->fun = new vvp_fun_edge_sa(edges[edg]);
+
+	      /* Give the new functor the current value of the member,
+		 so that it detects the next change. */
+	    if (member.kind == vif_member_s::REAL) {
+		  t_vpi_value val;
+		  val.format = vpiRealVal;
+		  vpi_get_value(member.handle, &val);
+		  event->fun->recv_real(vvp_net_ptr_t(event, 0), val.value.real, 0);
+	    } else if (member.kind == vif_member_s::STRING) {
+		  const vvp_fun_signal_string*fun = dynamic_cast<vvp_fun_signal_string*> (member.net->fun);
+		  assert(fun);
+		  event->fun->recv_string(vvp_net_ptr_t(event, 0), fun->get_string(), 0);
+	    } else {
+		  const vvp_signal_value*sig = dynamic_cast<vvp_signal_value*> (member.net->fil);
+		  assert(sig);
+		  vvp_vector4_t val;
+		  sig->vec4_value(val);
+		  event->fun->recv_vec4(vvp_net_ptr_t(event, 0), val, 0);
+	    }
+	    member.net->link(vvp_net_ptr_t(event, 0));
+      }
+
+      vif_pending_events.push_back(event);
+      return true;
+}
+
+/*
+ * %wait/vif
+ *
+ * Wait for any of the events that the %event/vif instructions before
+ * this one found. A list of several events is waited for through an
+ * "or" of the events, which is made on first use, like the edges.
+ */
+bool of_WAIT_VIF(vthread_t thr, vvp_code_t)
+{
+      static std::map<std::vector<vvp_net_t*>,vvp_net_t*> lists;
+
+      assert(! vif_pending_events.empty());
+      vvp_net_t*event = vif_pending_events[0];
+      if (vif_pending_events.size() > 1) {
+	    vvp_net_t*&base_net = lists[vif_pending_events];
+	    if (base_net == 0) {
+		  base_net = new vvp_net_t;
+		  base_net->fun = new vvp_fun_event_or_sa(base_net);
+		    /* The data values and the ports do not matter, so
+		       all the nets share the functor. */
+		  vvp_net_t*curr_net = base_net;
+		  for (unsigned idx = 0 ; idx < vif_pending_events.size() ; idx += 1) {
+			if (idx > 0 && (idx % 4) == 0) {
+			      curr_net = new vvp_net_t;
+			      curr_net->fun = base_net->fun;
+			}
+			vif_pending_events[idx]->link(vvp_net_ptr_t(curr_net, idx % 4));
+		  }
+	    }
+	    event = base_net;
+      }
+      vif_pending_events.clear();
+
+      assert(! thr->i_am_in_function);
+      assert(! thr->waiting_for_event);
+      thr->waiting_for_event = 1;
+
+      waitable_hooks_s*ep = dynamic_cast<waitable_hooks_s*> (event->fun);
+      assert(ep);
+      thr->wait_next = ep->add_waiting_thread(thr);
+
+      return false;
+}
+
+/*
  * %wait/obj <pid>
  *
  * Pop a class object from the object stack and wait for the event that
@@ -9246,5 +10139,167 @@ bool of_REAP_UFUNC(vthread_t thr, vvp_code_t cp)
             thr->rd_context = 0;
       }
 
+      return true;
+}
+
+/*
+ * Associative arrays (IEEE1800-2017 7.8). The %assoc/ix instructions
+ * turn the key on the stack into a slot of the array, so that the
+ * %load/dar and %store/dar instructions can then access the entry.
+ */
+static vvp_assoc* assoc_of(vvp_net_t*net)
+{
+      vvp_fun_signal_object*obj = dynamic_cast<vvp_fun_signal_object*> (net->fun);
+      assert(obj);
+      return obj->get_object().peek<vvp_assoc>();
+}
+
+static vvp_assoc* assoc_for_write(vthread_t thr, vvp_net_t*net, const char*code)
+{
+      vvp_assoc*aa = assoc_of(net);
+      if (aa == nullptr) {
+	    vvp_assoc*tmp = vvp_assoc::create(code);
+	    assert(tmp);
+	    vvp_object_t val (tmp);
+	    vvp_net_ptr_t ptr (net, 0);
+	    vvp_send_object(ptr, val, thr->wt_context);
+	    aa = assoc_of(net);
+	    assert(aa);
+      }
+      return aa;
+}
+
+static void assoc_set_slot(vthread_t thr, unsigned reg, const vvp_assoc*aa,
+			   const std::string*key, bool warn)
+{
+      unsigned slot;
+      if (aa && key && aa->find(*key, slot)) {
+	    thr->words[reg].w_int = slot;
+	    thr->flags[4] = BIT4_0;
+	    return;
+      }
+
+      thr->words[reg].w_int = 0;
+      thr->flags[4] = BIT4_1;
+      if (warn)
+	    cerr << thr->get_fileline()
+	         << "Warning: reading " << (key ? "a nonexistent" : "an undefined")
+	         << " associative array entry, returning the default value."
+	         << endl;
+}
+
+/*
+ * %assoc/ix/str <var>, <reg>, <warn>
+ * %assoc/ix/v <var>, <reg>, <warn>
+ *   Pop the key (string or vec4 stack) and look it up. If it is there,
+ *   put its slot in index register <reg> and clear flag 4. If not (or the
+ *   key has x or z bits), set flag 4, and when <warn> is 1 (a read)
+ *   print the warning IEEE1800-2017 7.8.6 asks for.
+ */
+bool of_ASSOC_IX_STR(vthread_t thr, vvp_code_t cp)
+{
+      std::string key = thr->pop_str();
+      assoc_set_slot(thr, cp->bit_idx[0], assoc_of(cp->net), &key,
+		     cp->bit_idx[1]);
+      return true;
+}
+
+bool of_ASSOC_IX_V(vthread_t thr, vvp_code_t cp)
+{
+      vvp_vector4_t val = thr->pop_vec4();
+      const vvp_assoc*aa = assoc_of(cp->net);
+      std::string key;
+      bool ok = !val.has_xz();
+      if (ok && aa) ok = aa->encode_key(val, key);
+      assoc_set_slot(thr, cp->bit_idx[0], aa, ok ? &key : nullptr,
+		     cp->bit_idx[1]);
+      return true;
+}
+
+/*
+ * %assoc/ix/str/w "<code>", <var>
+ * %assoc/ix/v/w "<code>", <var>
+ *   Pop the key and find or add its entry, making the array (of the type
+ *   <code>) if the variable is still null. The slot goes to index
+ *   register 3 and flag 4 is cleared. An integral key with x or z bits
+ *   sets flag 4 instead, so the following store warns and does nothing.
+ */
+bool of_ASSOC_IX_STR_W(vthread_t thr, vvp_code_t cp)
+{
+      std::string key = thr->pop_str();
+      vvp_assoc*aa = assoc_for_write(thr, cp->net2, cp->text);
+      thr->words[3].w_int = aa->insert(key);
+      thr->flags[4] = BIT4_0;
+      return true;
+}
+
+bool of_ASSOC_IX_V_W(vthread_t thr, vvp_code_t cp)
+{
+      vvp_vector4_t val = thr->pop_vec4();
+      vvp_assoc*aa = assoc_for_write(thr, cp->net2, cp->text);
+      std::string key;
+      if (aa->encode_key(val, key)) {
+	    thr->words[3].w_int = aa->insert(key);
+	    thr->flags[4] = BIT4_0;
+      } else {
+	    thr->words[3].w_int = 0;
+	    thr->flags[4] = BIT4_1;
+      }
+      return true;
+}
+
+/*
+ * %assoc/delete <var>
+ *   Remove the entry whose slot is in index register 3, unless flag 4
+ *   says that the key was not found.
+ */
+bool of_ASSOC_DELETE(vthread_t thr, vvp_code_t cp)
+{
+      vvp_assoc*aa = assoc_of(cp->net);
+      if (aa && thr->flags[4] == BIT4_0)
+	    aa->erase_slot(thr->words[3].w_int);
+      return true;
+}
+
+/*
+ * %assoc/iter/str <var>, <op>
+ * %assoc/iter/v <var>, <op>
+ *   Pop a key and push the first (op 0), last (1), next (2) or previous
+ *   (3) key of the array. Flag 4 is set if there is one; if not, the
+ *   popped key is pushed back unchanged and flag 4 is cleared.
+ */
+bool of_ASSOC_ITER_STR(vthread_t thr, vvp_code_t cp)
+{
+      std::string key = thr->pop_str();
+      const vvp_assoc*aa = assoc_of(cp->net);
+      std::string to;
+      if (aa && aa->step(cp->bit_idx[0], key, to)) {
+	    thr->push_str(to);
+	    thr->flags[4] = BIT4_1;
+      } else {
+	    thr->push_str(key);
+	    thr->flags[4] = BIT4_0;
+      }
+      return true;
+}
+
+bool of_ASSOC_ITER_V(vthread_t thr, vvp_code_t cp)
+{
+      vvp_vector4_t val = thr->pop_vec4();
+      const vvp_assoc*aa = assoc_of(cp->net);
+      int op = cp->bit_idx[0];
+      std::string from, to;
+      bool ok = false;
+      if (aa && (op < 2 || aa->encode_key(val, from)))
+	    ok = aa->step(op, from, to);
+      if (ok) {
+	    vvp_vector4_t res (val.size());
+	    aa->decode_key(to, res);
+	    thr->push_vec4(res);
+	    thr->flags[4] = BIT4_1;
+      } else {
+	    thr->push_vec4(val);
+	    thr->flags[4] = BIT4_0;
+      }
       return true;
 }

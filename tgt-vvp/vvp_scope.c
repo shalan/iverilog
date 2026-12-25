@@ -2467,20 +2467,25 @@ static void draw_period_in_scope(ivl_period_t check)
  * with both present and omitted notifiers. An absent role uses an empty label.
  * Modes 0/1 retain the case-equality value; mode 2 preserves a bare signal
  * for standard VPI condition traversal without changing its runtime truth. */
+/* A condition record is a signal and the value that enables the check: 0 or
+ * 1 for "=== 1'b0" and "=== 1'b1", 2 for a bare signal. Without a signal the
+ * value 1 stands for no condition and 0 for one that never holds. */
+static void draw_tchk_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
+{
+      if (signal) fprintf(vvp_out, ", \"v%p_0\", %u", signal,
+                          kind == IVL_TCHK_COND_BARE ? 2U :
+                          kind == IVL_TCHK_COND_CASE_EQ0 ? 0U : 1U);
+      else fprintf(vvp_out, ", \"\", %u", kind == IVL_TCHK_COND_NEVER ? 0U : 1U);
+}
+
 static void draw_two_event_conditions(ivl_signal_t reference,
                                        ivl_tchk_cond_t reference_kind,
                                        ivl_signal_t data,
                                        ivl_tchk_cond_t data_kind)
 {
       if (!reference && !data) return;
-      if (reference) fprintf(vvp_out, ", \"v%p_0\", %u", reference,
-                             reference_kind == IVL_TCHK_COND_BARE ? 2U :
-                             reference_kind == IVL_TCHK_COND_CASE_EQ0 ? 0U : 1U);
-      else fprintf(vvp_out, ", \"\", 1");
-      if (data) fprintf(vvp_out, ", \"v%p_0\", %u", data,
-                        data_kind == IVL_TCHK_COND_BARE ? 2U :
-                        data_kind == IVL_TCHK_COND_CASE_EQ0 ? 0U : 1U);
-      else fprintf(vvp_out, ", \"\", 1");
+      draw_tchk_condition(reference, reference_kind);
+      draw_tchk_condition(data, data_kind);
 }
 
 /* $setuphold and $recrem add the timestamp and timecheck conditions as a
@@ -2494,13 +2499,14 @@ static void draw_window_conditions(ivl_signal_t reference,
                                     ivl_signal_t timecheck,
                                     ivl_tchk_cond_t timecheck_kind)
 {
-      if (!timestamp && !timecheck) {
+      if (timestamp_kind == IVL_TCHK_COND_NONE && timecheck_kind == IVL_TCHK_COND_NONE) {
             draw_two_event_conditions(reference, reference_kind, data, data_kind);
             return;
       }
-      if (!reference && !data) fprintf(vvp_out, ", \"\", 1, \"\", 1");
-      else draw_two_event_conditions(reference, reference_kind, data, data_kind);
-      draw_two_event_conditions(timestamp, timestamp_kind, timecheck, timecheck_kind);
+      draw_tchk_condition(reference, reference_kind);
+      draw_tchk_condition(data, data_kind);
+      draw_tchk_condition(timestamp, timestamp_kind);
+      draw_tchk_condition(timecheck, timecheck_kind);
 }
 
 static void draw_setup_in_scope(ivl_setup_t check)
@@ -2583,14 +2589,6 @@ static void draw_removal_in_scope(ivl_removal_t check)
  * field present: kind, both events, two limits (the second is 0 where the
  * check has one), the flags (1 event based, 2 remain active), the notifier
  * or an empty string, and the two qualifiers as for the other checks. */
-static void draw_skew_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
-{
-      if (signal) fprintf(vvp_out, ", \"v%p_0\", %u", signal,
-                          kind == IVL_TCHK_COND_BARE ? 2U :
-                          kind == IVL_TCHK_COND_CASE_EQ0 ? 0U : 1U);
-      else fprintf(vvp_out, ", \"\", 1");
-}
-
 static void draw_skew_in_scope(ivl_skew_t check)
 {
       static const char*const kinds[] = {"skew", "timeskew", "fullskew", "nochange"};
@@ -2608,9 +2606,9 @@ static void draw_skew_in_scope(ivl_skew_t check)
               (ivl_skew_remain_active(check) ? 2U : 0U));
       if (notifier) fprintf(vvp_out, "v%p_0", notifier);
       else fprintf(vvp_out, "\"\"");
-      draw_skew_condition(ivl_skew_reference_condition(check),
+      draw_tchk_condition(ivl_skew_reference_condition(check),
                           ivl_skew_reference_condition_kind(check));
-      draw_skew_condition(ivl_skew_data_condition(check),
+      draw_tchk_condition(ivl_skew_data_condition(check),
                           ivl_skew_data_condition_kind(check));
       fprintf(vvp_out, ";\n");
 }
@@ -2761,6 +2759,10 @@ int draw_scope(ivl_scope_t net, ivl_scope_t parent)
 		  fprintf( vvp_out, "    .port_info %u %s %u \"%s\"",
 		           idx, vvp_port_info_type_str(ptype), width,
 		           vvp_mangle_name(name) );
+                  long left, right;
+                  ivl_scope_mod_module_port_range(net, idx, &left, &right);
+                  if (right != 0 || left != (long)(width ? width-1 : 0))
+                        fprintf(vvp_out, ", %ld %ld", left, right);
 		  if (buffer) fprintf( vvp_out, " L_%p;\n", buffer);
 		  else fprintf( vvp_out, ";\n");
 	    }

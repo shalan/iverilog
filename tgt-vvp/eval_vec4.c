@@ -125,13 +125,18 @@ static void draw_binary_vec4_arith(ivl_expr_t expr)
       int signed_flag = (ivl_expr_signed(le) || is_power_op) && ivl_expr_signed(re) ? 1 : 0;
       const char*signed_string = signed_flag? "/s" : "";
 
+	/* %pow/s also reads the base as signed. If the base is unsigned,
+	   zero-extend it by one bit so that it keeps its value, and drop
+	   that bit from the result. */
+      unsigned base_pad = (is_power_op && signed_flag && !ivl_expr_signed(le)) ? 1 : 0;
+
 	/* All the arithmetic operations handled here (except for the power
 	   operation) require that the operands (and the result) be the same
 	   width. We further assume that the core has not given us an operand
 	   wider then the expression width. So pad operands as needed. */
       draw_eval_vec4(le);
-      if (lwid != ewid) {
-	    fprintf(vvp_out, "    %%pad/%c %u;\n", ivl_expr_signed(le)? 's' : 'u', ewid);
+      if (lwid != ewid + base_pad) {
+	    fprintf(vvp_out, "    %%pad/%c %u;\n", ivl_expr_signed(le)? 's' : 'u', ewid + base_pad);
       }
 
 	/* Special case: If the re expression can be collected into an
@@ -177,6 +182,8 @@ static void draw_binary_vec4_arith(ivl_expr_t expr)
 	    break;
 	  case 'p':
 	    fprintf(vvp_out, "    %%pow%s;\n", signed_string);
+	    if (base_pad)
+		  fprintf(vvp_out, "    %%pad/u %u;\n", ewid);
 	    break;
 
 	  default:
@@ -631,16 +638,15 @@ static void draw_select_vec4(ivl_expr_t expr)
 
 	/* Class property that is a queue or dynamic array: c.q[idx] */
       if (ivl_expr_type(subexpr) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(subexpr);
 	    unsigned pidx = ivl_expr_property_idx(subexpr);
-	    ivl_type_t cls_type = ivl_signal_net_type(clas);
+	    ivl_type_t cls_type = property_object_type(subexpr);
 	    ivl_type_t ptype = ivl_type_prop_type(cls_type, pidx);
 	    if (ptype) {
 		  ivl_variable_type_t pbase = ivl_type_base(ptype);
 		  if (pbase == IVL_VT_QUEUE || pbase == IVL_VT_DARRAY) {
 			assert(base);
 			draw_eval_expr_into_integer(base, 3);
-			fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+			draw_property_object_base(subexpr);
 			fprintf(vvp_out, "    %%load/prop/dar/vec4 %u, %u;\n",
 			        pidx, wid);
 			fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
@@ -660,7 +666,7 @@ static void draw_select_vec4(ivl_expr_t expr)
 		    || (ivl_signal_data_type(sig)==IVL_VT_QUEUE) );
 
 	    assert(base);
-	    draw_eval_expr_into_integer(base, 3);
+	    draw_eval_darray_word(sig, base, 3, DARRAY_WORD_READ);
 	    fprintf(vvp_out, "    %%load/dar/vec4 v%p_0;\n", sig);
 	    if (ivl_expr_value(expr) == IVL_VT_BOOL) {
 		  fprintf(vvp_out, "    %%cast2;\n");
@@ -725,9 +731,8 @@ static void draw_darray_pop(ivl_expr_t expr)
 
       ivl_expr_t arg = ivl_expr_parm(expr, 0);
       if (ivl_expr_type(arg) == IVL_EX_PROPERTY) {
-	    ivl_signal_t clas = ivl_expr_signal(arg);
 	    unsigned pidx = ivl_expr_property_idx(arg);
-	    fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+	    draw_property_object_base(arg);
 	    fprintf(vvp_out, "    %%qpop/prop/%s/v %u, %u;\n", fb, pidx,
 	            ivl_expr_width(expr));
 	    fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
@@ -763,6 +768,8 @@ static void draw_string_getc(ivl_expr_t expr)
 static void draw_sfunc_vec4(ivl_expr_t expr)
 {
       unsigned parm_count = ivl_expr_parms(expr);
+
+      if (draw_fixed_array_method_sfunc(expr) == 0) return;
 
 	/* Special case: If there are no arguments to print, then the
 	   %vpi_call statement is easy to draw. */
@@ -800,9 +807,8 @@ static void draw_sfunc_vec4(ivl_expr_t expr)
       if (strcmp(ivl_expr_name(expr), "$size")==0 && parm_count==1) {
 	    ivl_expr_t arg = ivl_expr_parm(expr, 0);
 	    if (ivl_expr_type(arg) == IVL_EX_PROPERTY) {
-		  ivl_signal_t sig = ivl_expr_signal(arg);
 		  unsigned pidx = ivl_expr_property_idx(arg);
-		  fprintf(vvp_out, "    %%load/obj v%p_0;\n", sig);
+		  draw_property_object_base(arg);
 		  fprintf(vvp_out, "    %%prop/queue/size %u;\n", pidx);
 		  fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
 		  return;
@@ -830,9 +836,8 @@ static void draw_sfunc_vec4(ivl_expr_t expr)
 		  op = "xor";
 
 	    if (ivl_expr_type(arg) == IVL_EX_PROPERTY) {
-		  ivl_signal_t clas = ivl_expr_signal(arg);
 		  unsigned pidx = ivl_expr_property_idx(arg);
-		  fprintf(vvp_out, "    %%load/obj v%p_0;\n", clas);
+		  draw_property_object_base(arg);
 		  fprintf(vvp_out, "    %%prop/obj %u, 0;\n", pidx);
 		  fprintf(vvp_out, "    %%pop/obj 1, 1;\n");
 	    } else {
@@ -842,6 +847,9 @@ static void draw_sfunc_vec4(ivl_expr_t expr)
 	    fprintf(vvp_out, "    %%uparr/%s/obj/v %u;\n", op, wid);
 	    return;
       }
+
+      if (draw_assoc_method_vec4(expr))
+	    return;
 
       if (strcmp(ivl_expr_name(expr), "$ivl_string_method$getc") == 0 ) {
 	    draw_string_getc(expr);
@@ -924,8 +932,25 @@ static void draw_unary_inc_dec(ivl_expr_t sub, bool incr, bool pre)
 {
       ivl_signal_t sig = 0;
       unsigned wid = 0;
+      bool is_prop = false;
 
       switch (ivl_expr_type(sub)) {
+	  case IVL_EX_PROPERTY:
+	      /* An element of a queue or dynamic array property carries
+		 its index in oper1; the store below has no such form. */
+	    if (ivl_expr_oper1(sub)) {
+		  fprintf(stderr, "%s:%u: sorry: ++ and -- are not yet "
+			  "supported on an element of a class property "
+			  "array or queue.\n",
+			  ivl_expr_file(sub), ivl_expr_lineno(sub));
+		  vvp_errors += 1;
+		  return;
+	    }
+	    sig = ivl_expr_signal(sub);
+	    wid = ivl_expr_width(sub);
+	    is_prop = true;
+	    break;
+
 	  case IVL_EX_SELECT: {
 		ivl_expr_t e1 = ivl_expr_oper1(sub);
 		sig = ivl_expr_signal(e1);
@@ -960,7 +985,13 @@ static void draw_unary_inc_dec(ivl_expr_t sub, bool incr, bool pre)
 	    fprintf(vvp_out, "    %si 1, 0, %u;\n", cmd, wid);
       }
 
-      if (signal_is_return_value(sig)) {
+      if (is_prop) {
+	      /* Store the updated value back into the class property. */
+	    draw_property_object_base(sub);
+	    fprintf(vvp_out, "    %%store/prop/v %u, %u;\n",
+		    ivl_expr_property_idx(sub), wid);
+	    fprintf(vvp_out, "    %%pop/obj 1, 0;\n");
+      } else if (signal_is_return_value(sig)) {
 	    fprintf(vvp_out, "    %%ret/vec4 0, 0, %u;\n", wid);
       } else {
 	    fprintf(vvp_out, "    %%store/vec4 v%p_0, 0, %u;\n", sig, wid);

@@ -485,7 +485,8 @@ extern "C" const char* ivl_expr_name(ivl_expr_t net)
 
 	  case IVL_EX_PROPERTY:
 	      { ivl_signal_t sig = ivl_expr_signal(net);
-		ivl_type_t use_type = ivl_signal_net_type(sig);
+		ivl_type_t use_type = sig ? ivl_signal_net_type(sig)
+				      : ivl_expr_net_type(net->u_.property_.base);
 		int idx = ivl_expr_property_idx(net);
 		return ivl_type_prop_name(use_type, idx);
 	      }
@@ -566,6 +567,9 @@ extern "C" ivl_expr_t ivl_expr_oper2(ivl_expr_t net)
 
 	  case IVL_EX_NEW:
 	    return net->u_.new_.init_val;
+
+	  case IVL_EX_PROPERTY:
+	    return net->u_.property_.base;
 
 	  case IVL_EX_SELECT:
 	    return net->u_.select_.base_;
@@ -1714,7 +1718,7 @@ extern "C" ivl_expr_t ivl_lval_idx(ivl_lval_t net)
 {
       assert(net);
 
-      if (net->type_ == IVL_LVAL_ARR)
+      if (net->type_ == IVL_LVAL_ARR || net->type_ == IVL_LVAL_LVAL)
 	    return net->idx;
       return 0x0;
 }
@@ -1900,6 +1904,12 @@ extern "C" int ivl_parameter_local(ivl_parameter_t net)
       return net->local;
 }
 
+extern "C" int ivl_parameter_is_specparam(ivl_parameter_t net)
+{
+      assert(net);
+      return net->is_specparam;
+}
+
 extern "C" int ivl_parameter_is_type(ivl_parameter_t net)
 {
       assert(net);
@@ -2002,6 +2012,24 @@ extern ivl_scope_t ivl_path_scope(ivl_delaypath_t obj)
       assert(obj);
       assert(obj->scope);
       return obj->scope;
+}
+
+extern ivl_signal_t ivl_path_scalar_source(ivl_delaypath_t path)
+{
+      return path->scalar_source;
+}
+
+extern ivl_signal_t ivl_path_source_bit(ivl_delaypath_t path, int*index)
+{
+      if (path->selected_source) *index = path->src_index;
+      return path->selected_source;
+}
+
+extern int ivl_path_destination_index(ivl_delaypath_t path, int*index)
+{
+      if (!path->dst_selected) return 0;
+      *index = path->dst_index;
+      return 1;
 }
 
 extern ivl_nexus_t ivl_path_source(ivl_delaypath_t net)
@@ -2480,6 +2508,12 @@ extern "C" ivl_tchk_cond_t ivl_recrem_data_condition_kind(ivl_recrem_t check)
 extern "C" int ivl_recrem_data_edge(ivl_recrem_t check)
 { assert(check); return check->data_edge; }
 
+extern "C" ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check)
+{ assert(check); return check->delayed_data; }
+
+extern "C" ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check)
+{ assert(check); return check->delayed_reference; }
+
 extern "C" const char*ivl_recrem_file(ivl_recrem_t check)
 { assert(check); return check->file.str(); }
 
@@ -2509,12 +2543,6 @@ extern "C" double ivl_recrem_removal_limit(ivl_recrem_t check)
 
 extern "C" ivl_scope_t ivl_recrem_scope(ivl_recrem_t check)
 { assert(check); return check->scope; }
-
-extern "C" ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check)
-{ assert(check); return check->delayed_data; }
-
-extern "C" ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check)
-{ assert(check); return check->delayed_reference; }
 
 extern "C" ivl_signal_t ivl_recrem_timecheck_condition(ivl_recrem_t check)
 { assert(check); return check->timecheck_condition; }
@@ -2568,6 +2596,12 @@ extern "C" unsigned ivl_scope_func_width(ivl_scope_t net)
       assert(net->type_ == IVL_SCT_FUNCTION);
       assert(net->func_type==IVL_VT_LOGIC || net->func_type==IVL_VT_BOOL);
       return net->func_width;
+}
+
+extern "C" unsigned ivl_scope_has_hierarchical_name(ivl_scope_t net)
+{
+      assert(net);
+      return net->has_hierarchical_name;
 }
 
 extern "C" unsigned ivl_scope_is_auto(ivl_scope_t net)
@@ -2709,6 +2743,14 @@ extern "C" const char *ivl_scope_mod_module_port_name(ivl_scope_t net, unsigned 
       assert(idx < net->module_ports_info.size());
 
       return net->module_ports_info[idx].name;
+}
+
+extern "C" void ivl_scope_mod_module_port_range(ivl_scope_t net, unsigned idx,
+                                                long*left, long*right)
+{
+      assert(net && idx < net->module_ports_info.size());
+      *left = net->module_ports_info[idx].left;
+      *right = net->module_ports_info[idx].right;
 }
 
 extern "C" ivl_signal_port_t ivl_scope_mod_module_port_type(ivl_scope_t net, unsigned idx )
@@ -3869,6 +3911,22 @@ extern "C" unsigned ivl_type_queue_max(ivl_type_t net)
 	    return (unsigned)(max_idx + 1);
       }
       return 0;
+}
+
+extern "C" ivl_assoc_kind_t ivl_type_assoc_kind(ivl_type_t net)
+{
+      const netassoc_t*aa = dynamic_cast<const netassoc_t*>(net);
+      if (aa == 0) return IVL_ASSOC_NONE;
+      if (aa->wildcard()) return IVL_ASSOC_WILDCARD;
+      if (aa->string_key()) return IVL_ASSOC_STRING;
+      return IVL_ASSOC_INTEGRAL;
+}
+
+extern "C" ivl_type_t ivl_type_assoc_key(ivl_type_t net)
+{
+      const netassoc_t*aa = dynamic_cast<const netassoc_t*>(net);
+      if (aa == 0) return 0;
+      return aa->key_type();
 }
 
 extern "C" unsigned ivl_type_signed(ivl_type_t net)

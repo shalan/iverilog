@@ -508,7 +508,9 @@ class NexusSet {
 
     public:
       ~NexusSet();
-      NexusSet();
+      explicit NexusSet(bool track_static_parts = false);
+
+      bool track_static_parts() const { return track_static_parts_; }
 
       size_t size() const;
 
@@ -535,6 +537,8 @@ class NexusSet {
     private:
 	// NexSet items are canonical part selects of vectors.
       std::vector<struct elem_t*> items_;
+      bool track_static_parts_;
+      void subtract_(const elem_t&part);
 
       size_t bsearch_(const struct elem_t&that) const;
       void rem_(const struct elem_t*that);
@@ -637,6 +641,10 @@ class NetDelaySrc  : public NetObj {
       bool is_parallel() const;
       std::string sdf_condition;
       std::string sdf_condition_text;
+      NetNet* selected_source = nullptr;
+      std::vector<NetNet*> scalar_sources;
+      bool dst_selected = false;
+      int src_index = 0, dst_index = 0;
 
       void dump(std::ostream&, unsigned ind) const;
 
@@ -701,6 +709,7 @@ struct PortInfo
 {
     PortType::Enum  type;
     unsigned long   width;
+    long            left, right;
     perm_string     name;
     ivl_net_logic_t buffer;
 };
@@ -741,6 +750,10 @@ class NetNet  : public NetObj, public PortType {
       // its port index is number of the module it connects through
       int get_module_port_index() const;                // -1 Not connected to port...
       void set_module_port_index(unsigned idx);
+
+	// Index in the target scope's signal list.
+      unsigned signal_index() const { return signal_index_; }
+      void signal_index(unsigned idx) const { signal_index_ = idx; }
 
       ivl_variable_type_t data_type() const;
 
@@ -798,9 +811,10 @@ class NetNet  : public NetObj, public PortType {
 	   width. */
       bool sb_to_slice(const std::list<long>&prefix, long sb, long&off, unsigned long&wid) const;
 
-	/* This method checks that the signed index is valid for this
-	   signal. If it is, the above sb_to_idx can be used to get
-	   the pin# from the index. */
+	/* This method checks that the signed index, and every prefix
+	   index, is valid for its dimension of this signal. If it is,
+	   the above sb_to_idx can be used to get the pin# from the
+	   index. */
       bool sb_is_valid(const std::list<long>&prefix, long sb) const;
 
 	/* This method returns 0 for scalars and vectors, and greater
@@ -889,6 +903,7 @@ class NetNet  : public NetObj, public PortType {
 
       std::vector<class NetDelaySrc*> delay_paths_;
       int       port_index_ = -1;
+      mutable unsigned signal_index_ = UINT_MAX;
 };
 
 /*
@@ -1321,7 +1336,7 @@ class NetScope : public Definitions, public Attrib {
 	   the scope. */
 
       struct range_t;
-      void set_parameter(perm_string name, bool is_annotatable,
+      void set_parameter(perm_string name, bool is_specparam,
 			 const LexicalScope::param_expr_t &param,
 			 NetScope::range_t *range_list);
       void set_parameter(perm_string name, NetExpr*val,
@@ -1533,6 +1548,9 @@ class NetScope : public Definitions, public Attrib {
       void is_cell(bool is_cell__) { is_cell_ = is_cell__; };
       bool is_cell() const { return is_cell_; };
 
+      void has_hierarchical_name(bool flag) { has_hierarchical_name_ = flag; }
+      bool has_hierarchical_name() const { return has_hierarchical_name_; }
+
 	/* Is there a call to a system task in this scope. */
       void calls_sys_task(bool calls_stask__) { calls_stask_ = calls_stask__; };
       bool calls_sys_task() const { return calls_stask_; };
@@ -1559,7 +1577,7 @@ class NetScope : public Definitions, public Attrib {
       void add_module_port_info( unsigned idx,
                             perm_string name,  // May be "" for undeclared port
                             PortType::Enum type,
-                            unsigned long width );
+                            unsigned long width, const NetNet*formal = nullptr );
 
       PortInfo* get_module_port_info(unsigned idx);
 
@@ -1653,7 +1671,8 @@ class NetScope : public Definitions, public Attrib {
             NetScope*val_scope;
 	    // Evaluation status
 	    bool solving;
-	    // specparam status
+	    // The declaration kind survives uses that disable SDF annotation.
+	    bool is_specparam = false;
 	    bool is_annotatable;
 	    // Is this a localparam?
 	    bool local_flag;
@@ -1776,6 +1795,7 @@ class NetScope : public Definitions, public Attrib {
       std::map<perm_string,std::map<long,interface_port_alias_t> > interface_port_alias_arrays_;
 
       unsigned lcounter_;
+      bool has_hierarchical_name_ = false;
       bool need_const_func_, is_const_func_, is_auto_, is_virtual_, is_static_method_, is_cell_, calls_stask_;
 
       /* Final procedures sets this to notify statements that
@@ -4928,6 +4948,9 @@ class NetEConcat  : public NetExpr {
       unsigned repeat() const { return repeat_; }
       unsigned nparms() const { return parms_.size() ; }
       NetExpr* parm(unsigned idx) const { return parms_[idx]; }
+	// Take an operand out. The concatenation no longer owns it.
+      NetExpr* take_parm(unsigned idx)
+      { NetExpr*tmp = parms_[idx]; parms_[idx] = nullptr; return tmp; }
 
       virtual ivl_variable_type_t expr_type() const override;
       virtual NexusSet* nex_input(bool rem_out = true, bool always_sens = false,
@@ -5101,9 +5124,14 @@ class NetENull : public NetExpr {
 class NetEProperty : public NetExpr {
     public:
       NetEProperty(NetNet*n, size_t pidx_, NetExpr*canon_index =0);
+	// A property of the object that the base expression gives. This
+	// is a nested class property path, such as a.b.c.
+      NetEProperty(NetExpr*base, size_t pidx_, NetExpr*canon_index =0);
       ~NetEProperty() override;
 
+	// The signal is nil if the object is given by a base expression.
       inline const NetNet* get_sig() const { return net_.get(); }
+      inline const NetExpr*get_base() const { return base_.get(); }
       inline size_t property_idx() const { return pidx_; }
       inline const NetExpr*get_index() const { return index_.get(); }
 
@@ -5119,6 +5147,7 @@ class NetEProperty : public NetExpr {
       NetERef net_;
       size_t pidx_;
       NetExpr::Ptr index_;
+      NetExpr::Ptr base_;
 };
 
 /*

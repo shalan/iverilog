@@ -24,7 +24,7 @@ RRC_OBJECT tb.neg_first recrem R/posedge C/posedge limit=-1 ticks=0 limit=99 tic
 RRC_OBJECT tb.neg_second recrem R/posedge C/posedge limit=99 ticks=99 limit=-1 ticks=0 events=0
 Timing violation: $recrem recovery at 115 (module units), interval=15 limit=20, work/vlog95.v:152, scope=tb.valid
 RRC_VIOLATION 1 115
-Timing violation: $recrem removal at 120 (module units), interval=5 limit=8, work/vlog95.v:152, scope=tb.valid
+Timing violation: $recrem removal at 120 (module units), interval=5 limit=8, work/vlog95.v:80, scope=tb.valid
 RRC_VIOLATION 1 120
 RRC_COMPLETE objects=4 callbacks=2
 PASSED

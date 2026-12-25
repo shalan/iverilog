@@ -293,15 +293,18 @@ static ivl_signal_t get_port_from_nexus(const ivl_scope_t scope, ivl_nexus_t nex
       return sig;
 }
 
-static bool scope_is_unique(ivl_scope_t scope)
+static bool module_body_is_reusable(ivl_scope_t scope)
 {
       unsigned int count = ivl_scope_params(scope);
 
       for (unsigned int idx = 0; idx < count; idx++) {
 	    ivl_parameter_t par = ivl_scope_param(scope, idx);
-	    if (!ivl_parameter_local(par)) {
-		  return false;
-	    }
+	    if (ivl_parameter_local(par)) continue;
+	    /* A fixed specify limit does not require a new module name.
+	     * Keep separate bodies if a dotted reference could resolve
+	     * to a different parent in each instance. */
+	    if (!ivl_parameter_is_specparam(par) ||
+	        ivl_scope_has_hierarchical_name(scope)) return false;
       }
 
       /* A caller can tie independent input ports together. The emitted
@@ -325,6 +328,57 @@ static bool scope_is_unique(ivl_scope_t scope)
             }
       }
 
+      return true;
+}
+
+/* A reused definition also reuses the module names in its instance calls.
+ * A specialized descendant therefore needs a specialized wrapper. */
+static int requires_specialization(ivl_scope_t scope, void *unused)
+{
+      (void)unused;
+      if (ivl_scope_type(scope) == IVL_SCT_MODULE &&
+          !module_body_is_reusable(scope)) return 1;
+      return ivl_scope_children(scope, requires_specialization, 0);
+}
+
+static bool has_timing_checks(ivl_scope_t scope)
+{
+      return ivl_scope_widths(scope) || ivl_scope_periods(scope) ||
+          ivl_scope_setups(scope) || ivl_scope_holds(scope) ||
+          ivl_scope_recoveries(scope) || ivl_scope_removals(scope) ||
+          ivl_scope_recrems(scope) || ivl_scope_setupholds(scope) ||
+          ivl_scope_skews(scope);
+}
+
+static bool has_module_paths(ivl_scope_t scope)
+{
+      for (unsigned idx = 0; idx < ivl_scope_sigs(scope); ++idx) {
+            if (ivl_signal_npath(ivl_scope_sig(scope, idx))) return true;
+      }
+      return false;
+}
+
+static bool scope_is_unique(ivl_scope_t scope)
+{
+      if (!module_body_is_reusable(scope)) return false;
+      if (!ivl_scope_childs(scope)) return true;
+
+      /* Ignoring a specparam permits a previously specialized wrapper to
+       * share its definition. Check the calls in that wrapper and its
+       * descendants. Keep the existing names of unrelated module types:
+       * their SDF CELLTYPE may name them even when a child has parameters. */
+      for (ivl_scope_t owner = scope; owner; owner = ivl_scope_parent(owner)) {
+            for (unsigned i = 0; i < ivl_scope_params(owner); ++i) {
+                  ivl_parameter_t par = ivl_scope_param(owner, i);
+                  if (!ivl_parameter_is_specparam(par)) continue;
+                  /* Do not give an intervening timing model a new
+                   * CELLTYPE solely because an ancestor has a specparam.
+                   * Wildcard SDF would silently skip that model. */
+                  if (owner != scope && (has_timing_checks(scope) ||
+                                         has_module_paths(scope))) return true;
+                  return !ivl_scope_children(scope, requires_specialization, 0);
+            }
+      }
       return true;
 }
 
@@ -360,6 +414,52 @@ static int find_process(ivl_process_t proc, ivl_scope_t scope)
 {
       if (scope == ivl_process_scope(proc)) emit_process(scope, proc);
       return 0;
+}
+
+static bool named_scalar(ivl_signal_t sig)
+{
+      return !ivl_signal_local(sig) && !ivl_signal_dimensions(sig) &&
+             ivl_signal_width(sig) == 1 &&
+             ivl_signal_data_type(sig) == IVL_VT_LOGIC;
+}
+
+/* With specify disabled a delayed wire can share a nexus with an input
+ * or an internal register. A reference to the wire by name still needs
+ * a driver in the translated module. */
+static void emit_scalar_alias(ivl_scope_t scope, ivl_signal_t sig)
+{
+      if (ivl_scope_type(scope) != IVL_SCT_MODULE ||
+          ivl_signal_port(sig) != IVL_SIP_NONE || !named_scalar(sig) ||
+          (ivl_signal_type(sig) != IVL_SIT_TRI &&
+           ivl_signal_type(sig) != IVL_SIT_UWIRE))
+            return;
+
+      ivl_nexus_t nex = ivl_signal_nex(sig, 0);
+      unsigned count = ivl_nexus_ptrs(nex);
+      ivl_signal_t source = 0;
+      unsigned registers = 0;
+      for (unsigned idx = 0; idx < count; idx += 1) {
+            ivl_signal_t driver = ivl_nexus_ptr_sig(ivl_nexus_ptr(nex, idx));
+            if (!driver || ivl_signal_scope(driver) != scope ||
+                !named_scalar(driver)) continue;
+            if (ivl_signal_port(driver) == IVL_SIP_INPUT) {
+                  source = driver;
+                  break;
+            }
+            if (ivl_signal_port(driver) == IVL_SIP_NONE &&
+                ivl_signal_type(driver) == IVL_SIT_REG) {
+                  source = driver;
+                  registers += 1;
+            }
+      }
+      if (!source || (ivl_signal_port(source) != IVL_SIP_INPUT && registers != 1))
+            return;
+
+      fprintf(vlog_out, "%*cassign ", indent, ' ');
+      emit_id(ivl_signal_basename(sig));
+      fprintf(vlog_out, " = ");
+      emit_id(ivl_signal_basename(source));
+      fprintf(vlog_out, ";\n");
 }
 
 void emit_scope_variables(ivl_scope_t scope)
@@ -407,8 +507,12 @@ void emit_scope_variables(ivl_scope_t scope)
 		  emit_var_def(sig);
 	    } else {
 		  emit_net_def(scope, sig);
+		  emit_child_select_drivers(scope, sig);
 	    }
       }
+	/* A wire may precede the register it aliases in declaration order. */
+      for (idx = 0; idx < count; idx += 1)
+	    emit_scalar_alias(scope, ivl_scope_sig(scope, idx));
       if (count) fprintf(vlog_out, "\n");
 
 	/* Output the named events for this scope. */
@@ -592,11 +696,85 @@ static void emit_module_port_defs(ivl_scope_t scope)
       if (count) fprintf(vlog_out, "\n");
 }
 
+/* A static part of a parent wire can be passed directly to a child inout.
+ * Only elide the connecting switch if its narrow side is private to that
+ * connection. Other switches and parent-side users need an actual net. */
+static ivl_signal_t inout_part_wire(ivl_scope_t scope, ivl_switch_t sw)
+{
+      if (ivl_switch_type(sw) != IVL_SW_TRAN_VP ||
+          ivl_switch_scope(sw) != scope)
+            return 0;
+
+      ivl_nexus_t part = ivl_switch_b(sw);
+      unsigned has_port = 0;
+      for (unsigned idx = 0; idx < ivl_nexus_ptrs(part); idx += 1) {
+            ivl_nexus_ptr_t ptr = ivl_nexus_ptr(part, idx);
+            ivl_signal_t sig = ivl_nexus_ptr_sig(ptr);
+            if (sig) {
+                  if (ivl_signal_scope(sig) == scope && !ivl_signal_local(sig))
+                        return 0;
+                  if (ivl_scope_parent(ivl_signal_scope(sig)) == scope) {
+                        if (ivl_signal_port(sig) == IVL_SIP_INOUT)
+                              has_port = 1;
+                        else if (ivl_signal_port(sig) != IVL_SIP_NONE)
+                              return 0;
+                  }
+            }
+            ivl_switch_t other = ivl_nexus_ptr_switch(ptr);
+            ivl_net_logic_t logic = ivl_nexus_ptr_log(ptr);
+            ivl_lpm_t lpm = ivl_nexus_ptr_lpm(ptr);
+            ivl_net_const_t con = ivl_nexus_ptr_con(ptr);
+            if (ivl_nexus_ptr_branch(ptr) ||
+                (other && other != sw && ivl_switch_scope(other) == scope) ||
+                (logic && ivl_logic_scope(logic) == scope) ||
+                (lpm && ivl_lpm_scope(lpm) == scope) ||
+                (con && ivl_const_scope(con) == scope))
+                  return 0;
+      }
+      if (!has_port) return 0;
+
+      ivl_nexus_t bus = ivl_switch_a(sw);
+      for (unsigned idx = 0; idx < ivl_nexus_ptrs(bus); idx += 1) {
+            ivl_signal_t sig = ivl_nexus_ptr_sig(ivl_nexus_ptr(bus, idx));
+            if (sig && ivl_signal_scope(sig) == scope && !ivl_signal_local(sig) &&
+                !ivl_signal_dimensions(sig) && ivl_signal_packed_dimensions(sig) == 1 &&
+                ivl_signal_width(sig) == ivl_switch_width(sw))
+                  return sig;
+      }
+      return 0;
+}
+
+static unsigned emit_inout_part(ivl_scope_t scope, ivl_nexus_t part)
+{
+      for (unsigned idx = 0; idx < ivl_nexus_ptrs(part); idx += 1) {
+            ivl_switch_t sw = ivl_nexus_ptr_switch(ivl_nexus_ptr(part, idx));
+            if (!sw || ivl_switch_b(sw) != part) continue;
+            ivl_signal_t sig = inout_part_wire(scope, sw);
+            if (!sig) continue;
+            int left, right;
+            get_sig_msb_lsb(sig, &left, &right);
+            int step = left >= right ? 1 : -1;
+            int64_t first = right + step * (int64_t)ivl_switch_offset(sw);
+            unsigned width = ivl_switch_part(sw);
+            emit_id(ivl_signal_basename(sig));
+            if (width > 1)
+                  fprintf(vlog_out, "[%"PRId64":%"PRId64"]",
+                          first + step * ((int64_t)width - 1), first);
+            else
+                  fprintf(vlog_out, "[%"PRId64"]", first);
+            return 1;
+      }
+      return 0;
+}
+
 static void emit_module_call_expr(ivl_scope_t scope, unsigned idx)
 {
       unsigned word;
       ivl_nexus_t nex = ivl_scope_mod_port(scope, idx);
       ivl_signal_t port = get_port_from_nexus(scope, nex, &word);
+      if (ivl_signal_port(port) == IVL_SIP_INOUT &&
+          emit_inout_part(ivl_scope_parent(scope), ivl_signal_nex(port, word)))
+            return;
 	/* For an input port we need to emit the driving expression. */
       if (ivl_signal_port(port) == IVL_SIP_INPUT) {
 	    emit_nexus_port_driver_as_ca(ivl_scope_parent(scope),
@@ -866,7 +1044,14 @@ static void emit_specify_paths(ivl_scope_t scope, ivl_signal_t sig)
 	    if (negedge && !posedge) {
 		  fprintf(vlog_out, "negedge ");
 	    }
-	    emit_nexus_as_ca(scope, source, 0, 0);
+	    int bit;
+            ivl_signal_t port = ivl_path_source_bit(dpath, &bit);
+            if (port) {
+                  emit_id(ivl_signal_basename(port));
+                  fprintf(vlog_out, "[%d]", bit);
+            } else if ((port = ivl_path_scalar_source(dpath))) {
+                  emit_id(ivl_signal_basename(port));
+            } else emit_nexus_as_ca(scope, source, 0, 0);
 	    if (ivl_path_is_parallel(dpath)) {
 		  fprintf(vlog_out, " =>");
 	    } else {
@@ -876,6 +1061,7 @@ static void emit_specify_paths(ivl_scope_t scope, ivl_signal_t sig)
 	       * sensitive path so add a constant to get the syntax right. */
 	    if (posedge || negedge) fprintf(vlog_out, "(");
 	    emit_id(ivl_signal_basename(sig));
+	    if (ivl_path_destination_index(dpath, &bit)) fprintf(vlog_out, "[%d]", bit);
 	    if (posedge || negedge) fprintf(vlog_out, " : 1'bx /* Missing */)");
 	    fprintf(vlog_out, ") = (");
 	    emit_path_delay(scope, dpath);
@@ -1091,6 +1277,7 @@ static void emit_skew_checks(ivl_scope_t scope)
  * timecheck conditions, delayed reference and delayed data. */
 static void emit_stamp_condition(ivl_signal_t signal, ivl_tchk_cond_t kind)
 {
+      if (kind == IVL_TCHK_COND_NEVER) fprintf(vlog_out, "1'b0");
       if (!signal) return;
       emit_id(ivl_signal_basename(signal));
       if (kind == IVL_TCHK_COND_CASE_EQ0) fprintf(vlog_out, " === 1'b0");
@@ -1102,8 +1289,9 @@ static void emit_window_check_tail(ivl_signal_t notifier,
                                    ivl_signal_t timecheck, ivl_tchk_cond_t timecheck_kind,
                                    ivl_signal_t delayed_ref, ivl_signal_t delayed_data)
 {
-      int last = delayed_data ? 5 : delayed_ref ? 4 : timecheck ? 3 :
-                 timestamp ? 2 : notifier ? 1 : 0;
+      int last = delayed_data ? 5 : delayed_ref ? 4 :
+                 timecheck_kind != IVL_TCHK_COND_NONE ? 3 :
+                 timestamp_kind != IVL_TCHK_COND_NONE ? 2 : notifier ? 1 : 0;
       if (last >= 1) {
             fprintf(vlog_out, ", ");
             if (notifier) emit_id(ivl_signal_basename(notifier));
@@ -1189,11 +1377,7 @@ static void emit_specify(ivl_scope_t scope)
 {
       unsigned word, idx, count = ivl_scope_ports(scope);
       unsigned need_specify = 0;
-      if (ivl_scope_widths(scope) || ivl_scope_periods(scope) ||
-          ivl_scope_setups(scope) || ivl_scope_holds(scope) ||
-          ivl_scope_recoveries(scope) || ivl_scope_removals(scope) ||
-          ivl_scope_recrems(scope) || ivl_scope_setupholds(scope) ||
-          ivl_scope_skews(scope)) {
+      if (has_timing_checks(scope)) {
             fprintf(vlog_out, "\n%*cspecify\n", indent, ' ');
             need_specify = 1;
             indent += indent_incr;
@@ -1537,7 +1721,8 @@ int emit_scope(ivl_scope_t scope, const ivl_scope_t parent)
 	      /* Output any switch (logic) devices. */
 	    count = ivl_scope_switches(scope);
 	    for (idx = 0; idx < count; idx += 1) {
-		  emit_tran(scope, ivl_scope_switch(scope, idx));
+		  ivl_switch_t sw = ivl_scope_switch(scope, idx);
+                  if (!inout_part_wire(scope, sw)) emit_tran(scope, sw);
 	    }
       }
 

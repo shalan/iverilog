@@ -22,6 +22,7 @@
 # include  "vvp_object.h"
 # include  "vvp_net.h"
 # include  <deque>
+# include  <map>
 # include  <string>
 # include  <vector>
 
@@ -52,6 +53,8 @@ class vvp_darray : public vvp_object {
 
 	/* sort: ascending if true, descending if false; shuffle randomizes. */
       virtual void sort_elems(bool ascending);
+      /* Signed element ordering; falls back to sort_elems(). */
+      virtual void sort_elems_signed(bool ascending);
       virtual void shuffle_elems(void);
 };
 
@@ -90,6 +93,7 @@ class vvp_darray_vec4 : public vvp_darray {
       vvp_vector4_t get_bitstream(bool as_vec4) override;
       void reverse_elems(void) override;
       void sort_elems(bool ascending) override;
+      void sort_elems_signed(bool ascending) override;
       void shuffle_elems(void) override;
 
     private:
@@ -171,7 +175,7 @@ class vvp_darray_object : public vvp_darray {
       void set_word(unsigned adr, const vvp_object_t&value) override;
       void get_word(unsigned adr, vvp_object_t&value) override;
       void shallow_copy(const vvp_object*obj) override;
-      //virtual vvp_object* duplicate(void) const;
+      vvp_object* duplicate(void) const override { return new vvp_darray_object(*this); }
 
     private:
       std::vector<vvp_object_t> array_;
@@ -201,6 +205,11 @@ class vvp_queue : public vvp_darray {
       virtual void push_back(const std::string&value, unsigned max_size);
       virtual void push_front(const std::string&value, unsigned max_size);
 
+      virtual void set_word_max(unsigned adr, const vvp_object_t&value, unsigned max_size);
+      virtual void insert(unsigned idx, const vvp_object_t&value, unsigned max_size);
+      virtual void push_back(const vvp_object_t&value, unsigned max_size);
+      virtual void push_front(const vvp_object_t&value, unsigned max_size);
+
       virtual void pop_back(void) =0;
       virtual void pop_front(void)=0;
       virtual void erase(unsigned idx)=0;
@@ -224,6 +233,7 @@ class vvp_queue_real : public vvp_queue {
       void erase_tail(unsigned idx) override;
       void reverse_elems(void) override;
       void sort_elems(bool ascending) override;
+      void sort_values(vvp_darray&values, bool descending) const;
       void shuffle_elems(void) override;
       vvp_object* duplicate(void) const override { return new vvp_queue_real(*this); }
 
@@ -248,11 +258,39 @@ class vvp_queue_string : public vvp_queue {
       void erase_tail(unsigned idx) override;
       void reverse_elems(void) override;
       void sort_elems(bool ascending) override;
+      void sort_values(vvp_darray&values, bool descending) const;
       void shuffle_elems(void) override;
       vvp_object* duplicate(void) const override { return new vvp_queue_string(*this); }
 
     private:
       std::deque<std::string> queue;
+};
+
+/*
+ * A queue of class handles.
+ */
+class vvp_queue_object : public vvp_queue {
+
+    public:
+      size_t get_size(void) const override { return queue.size(); };
+      void copy_elems(vvp_object_t src, unsigned max_size) override;
+      void set_word_max(unsigned adr, const vvp_object_t&value, unsigned max_size) override;
+      void set_word(unsigned adr, const vvp_object_t&value) override;
+      void get_word(unsigned adr, vvp_object_t&value) override;
+      void insert(unsigned idx, const vvp_object_t&value, unsigned max_size) override;
+      void push_back(const vvp_object_t&value, unsigned max_size) override;
+      void push_front(const vvp_object_t&value, unsigned max_size) override;
+      void pop_back(void) override { queue.pop_back(); };
+      void pop_front(void) override { queue.pop_front(); };
+      void erase(unsigned idx) override;
+      void erase_tail(unsigned idx) override;
+      void reverse_elems(void) override;
+      void sort_elems(bool ascending) override;
+      void shuffle_elems(void) override;
+      vvp_object* duplicate(void) const override { return new vvp_queue_object(*this); }
+
+    private:
+      std::deque<vvp_object_t> queue;
 };
 
 class vvp_queue_vec4 : public vvp_queue {
@@ -277,12 +315,97 @@ class vvp_queue_vec4 : public vvp_queue {
       void erase_tail(unsigned idx) override;
       void reverse_elems(void) override;
       void sort_elems(bool ascending) override;
+      void sort_elems_signed(bool ascending) override;
+      void sort_values(vvp_darray&values, bool descending, bool is_signed) const;
       void shuffle_elems(void) override;
       vvp_object* duplicate(void) const override { return new vvp_queue_vec4(*this); }
 
     private:
       std::deque<vvp_vector4_t> queue;
       unsigned word_wid_;
+};
+
+/*
+ * An associative array (IEEE1800-2017 7.8). The values live in slots,
+ * and a sorted map takes a key to its slot. The darray word access
+ * methods take a slot, so the %load/dar and %store/dar instructions work
+ * on an associative array once %assoc/ix has looked up the key.
+ *
+ * A key is kept as a string that sorts in the order of the standard: a
+ * string key as is; an integral key as its bits, most significant first,
+ * with the sign bit inverted when the index type is signed. A wildcard
+ * key drops its leading zeros and sorts by length first.
+ */
+class vvp_assoc : public vvp_darray {
+
+    public:
+      enum key_kind_t { KEY_STRING, KEY_UNSIGNED, KEY_SIGNED, KEY_WILDCARD };
+      enum elem_kind_t { ELEM_VEC4, ELEM_VEC2, ELEM_REAL, ELEM_STRING,
+			 ELEM_OBJECT };
+
+      vvp_assoc(key_kind_t key_kind, elem_kind_t elem_kind, unsigned wid);
+      ~vvp_assoc() override;
+
+	// Make an empty array from a type code "<key>:<element>" (see
+	// the %assoc/ix/str/w instruction). Nil for a bad code.
+      static vvp_assoc* create(const char*code);
+
+      inline key_kind_t key_kind() const { return key_kind_; }
+
+	// The number of entries.
+      size_t get_size(void) const override;
+
+	// Encode an integral key. False if it has x or z bits.
+      bool encode_key(const vvp_vector4_t&val, std::string&key) const;
+	// Decode an integral key into val, keeping the width of val.
+      void decode_key(const std::string&key, vvp_vector4_t&val) const;
+
+      bool find(const std::string&key, unsigned&slot) const;
+      unsigned insert(const std::string&key);
+      void erase_slot(unsigned slot);
+	// Step from a key: 0 first, 1 last, 2 next, 3 prev. False if
+	// there is no such key.
+      bool step(int op, const std::string&from, std::string&to) const;
+
+      void set_word(unsigned adr, const vvp_vector4_t&value) override;
+      void get_word(unsigned adr, vvp_vector4_t&value) override;
+      void set_word(unsigned adr, double value) override;
+      void get_word(unsigned adr, double&value) override;
+      void set_word(unsigned adr, const std::string&value) override;
+      void get_word(unsigned adr, std::string&value) override;
+      void set_word(unsigned adr, const vvp_object_t&value) override;
+      void get_word(unsigned adr, vvp_object_t&value) override;
+
+      void shallow_copy(const vvp_object*obj) override;
+      vvp_object* duplicate(void) const override;
+
+    private:
+      struct key_less {
+	    bool by_length;
+	    bool operator() (const std::string&a, const std::string&b) const;
+      };
+      typedef std::map<std::string, unsigned, key_less> key_map_t;
+
+      bool slot_used_(unsigned slot) const;
+      void add_slot_();
+      void init_slot_(unsigned slot);
+      void free_slot_(unsigned slot);
+
+      key_kind_t key_kind_;
+      elem_kind_t elem_kind_;
+      unsigned wid_;
+	// The keys, each with its slot.
+      key_map_t keys_;
+	// The key of each slot, or keys_.end() if the slot is free.
+      std::vector<key_map_t::const_iterator> slot_keys_;
+      std::vector<unsigned> free_;
+	// The values by slot. Only the vector that matches elem_kind_ is
+	// used (vec_ for both 4-state and 2-state elements), so an entry
+	// holds only its own element type.
+      std::vector<vvp_vector4_t> vec_;
+      std::vector<double> real_;
+      std::vector<std::string> str_;
+      std::vector<vvp_object_t> obj_;
 };
 
 extern std::string get_fileline();

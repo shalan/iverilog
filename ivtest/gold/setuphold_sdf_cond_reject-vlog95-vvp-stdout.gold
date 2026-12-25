@@ -24,7 +24,7 @@ SHC_OBJECT tb.neg_first setuphold C/posedge D/any limit=-1 ticks=0 limit=99 tick
 SHC_OBJECT tb.neg_second setuphold C/posedge D/any limit=99 ticks=99 limit=-1 ticks=0 events=0
 Timing violation: $setuphold setup at 115 (module units), interval=15 limit=20, work/vlog95.v:151, scope=tb.valid
 SHC_VIOLATION 1 115
-Timing violation: $setuphold hold at 120 (module units), interval=5 limit=8, work/vlog95.v:151, scope=tb.valid
+Timing violation: $setuphold hold at 120 (module units), interval=5 limit=8, work/vlog95.v:79, scope=tb.valid
 SHC_VIOLATION 1 120
 SHC_COMPLETE objects=4 callbacks=2
 PASSED

@@ -131,7 +131,7 @@ static struct __vpiModPath*modpath_dst = 0;
 %type <vpi_enum> port_type
 %type <numb>  signed_t_number pulse_condition_form_opt
 %type <numb>  dimension dimensions dimensions_opt
-%type <symb>  symbol symbol_opt
+%type <symb>  symbol symbol_opt path_terminal
 %type <symbv> symbols symbols_net
 %type <numbv> numbers
 %type <text> enum_ref_opt
@@ -537,7 +537,7 @@ statement
       compile_delay($1, $3, obj.cnt, obj.vect, true);
     }
 
- | T_LABEL K_MODPATH T_NUMBER symbol symbol ','
+ | T_LABEL K_MODPATH T_NUMBER symbol path_terminal ','
     { modpath_dst = compile_modpath($1, $3, $4, $5); }
    modpath_src_list ';'
     { modpath_dst = 0; }
@@ -894,13 +894,13 @@ statement
 
   /* Port information for scopes... currently this is just meta-data for VPI queries */
 
-	| K_PORT_INFO T_NUMBER port_type T_NUMBER T_STRING T_SYMBOL ';'
+	| K_PORT_INFO T_NUMBER port_type T_NUMBER T_STRING word_dims T_SYMBOL ';'
 		{ compile_port_info( $2 /* port_index */, $3, $4 /* width */,
-		                     $5 /*&name */, $6 /* buffer */ ); }
+		                     $5, $7, $6.vec && $6.msb < $6.lsb, $6.vec ? $6.lsb : 0 ); }
 
-	| K_PORT_INFO T_NUMBER port_type T_NUMBER T_STRING ';'
+	| K_PORT_INFO T_NUMBER port_type T_NUMBER T_STRING word_dims ';'
 		{ compile_port_info( $2 /* port_index */, $3, $4 /* width */,
-		                     $5 /*&name */, nullptr /* buffer */ ); }
+		                     $5, nullptr, $6.vec && $6.msb < $6.lsb, $6.vec ? $6.lsb : 0 ); }
 
 	|         K_TIMESCALE T_NUMBER T_NUMBER';'
 		{ compile_timescale($2, $3); }
@@ -1126,13 +1126,13 @@ dimension
   /* Enumeration types */
 enum_type
   : T_LABEL K_ENUM2 '(' T_NUMBER ')' enum_type_names ';'
-      { compile_enum2_type($1, $4, false, $6); }
+      { compile_enum2state_type($1, $4, false, $6); }
   | T_LABEL K_ENUM2_S '(' T_NUMBER ')' enum_type_names ';'
-      { compile_enum2_type($1, $4, true, $6); }
+      { compile_enum2state_type($1, $4, true, $6); }
   | T_LABEL K_ENUM4 '(' T_NUMBER ')' enum_type_names ';'
-      { compile_enum4_type($1, $4, false, $6); }
+      { compile_enum4state_type($1, $4, false, $6); }
   | T_LABEL K_ENUM4_S '(' T_NUMBER ')' enum_type_names ';'
-      { compile_enum4_type($1, $4, true, $6); }
+      { compile_enum4state_type($1, $4, true, $6); }
   ;
 
 enum_type_names
@@ -1394,6 +1394,12 @@ symbol
 		}
 	;
 
+path_terminal
+  : symbol { $$ = $1; }
+  | T_SYMBOL '[' T_NUMBER ']'
+      { $$.text = $1; $$.idx = $3 + 1; }
+  ;
+
 symbol_opt
 	: symbol
 		{ $$ = $1; }
@@ -1421,29 +1427,29 @@ port_type
         ;
 
 modpath_src
-  : symbol '(' numbers ')' symbol
+  : symbol '(' numbers ')' path_terminal
       { compile_modpath_src(modpath_dst, 0, $1, $3, 0, $5, false); }
-  | symbol '(' numbers '?' ')' symbol
+  | symbol '(' numbers '?' ')' path_terminal
       { compile_modpath_src(modpath_dst, 0, $1, $3, 0, $6, true); }
-  | symbol '(' numbers '?' symbol ')' symbol
+  | symbol '(' numbers '?' symbol ')' path_terminal
       { compile_modpath_src(modpath_dst, 0, $1, $3, $5, $7); }
-  | symbol '(' numbers '?' symbol ')' symbol T_STRING
+  | symbol '(' numbers '?' symbol ')' path_terminal T_STRING
       { compile_modpath_src(modpath_dst, 0, $1, $3, $5, $7, $8); delete[] $8; }
-  | symbol '+' '(' numbers ')' symbol
+  | symbol '+' '(' numbers ')' path_terminal
       { compile_modpath_src(modpath_dst, '+', $1, $4, 0, $6, false); }
-  | symbol '+' '(' numbers '?' ')' symbol
+  | symbol '+' '(' numbers '?' ')' path_terminal
       { compile_modpath_src(modpath_dst, '+', $1, $4, 0, $7, true); }
-  | symbol '+' '(' numbers '?' symbol ')' symbol
+  | symbol '+' '(' numbers '?' symbol ')' path_terminal
       { compile_modpath_src(modpath_dst, '+', $1, $4, $6, $8); }
-  | symbol '+' '(' numbers '?' symbol ')' symbol T_STRING
+  | symbol '+' '(' numbers '?' symbol ')' path_terminal T_STRING
       { compile_modpath_src(modpath_dst, '+', $1, $4, $6, $8, $9); delete[] $9; }
-  | symbol '-' '(' numbers ')' symbol
+  | symbol '-' '(' numbers ')' path_terminal
       { compile_modpath_src(modpath_dst, '-', $1, $4, 0, $6, false); }
-  | symbol '-' '(' numbers '?' ')' symbol
+  | symbol '-' '(' numbers '?' ')' path_terminal
       { compile_modpath_src(modpath_dst, '-', $1, $4, 0, $7, true); }
-  | symbol '-' '(' numbers '?' symbol ')' symbol
+  | symbol '-' '(' numbers '?' symbol ')' path_terminal
       { compile_modpath_src(modpath_dst, '-', $1, $4, $6, $8); }
-  | symbol '-' '(' numbers '?' symbol ')' symbol T_STRING
+  | symbol '-' '(' numbers '?' symbol ')' path_terminal T_STRING
       { compile_modpath_src(modpath_dst, '-', $1, $4, $6, $8, $9); delete[] $9; }
   ;
 

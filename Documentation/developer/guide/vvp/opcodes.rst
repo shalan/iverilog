@@ -185,6 +185,14 @@ are cleared by this instruction. If the repetition count is zero, the
 assign is scheduled in the NBA region of the current time step with
 no delay and no wait for the event.
 
+* %assign/vif "member", <file>, <line>
+
+This is the non-blocking form of %store/vif. Pop a virtual interface
+handle from the object stack and a 64 bit delay from the vec4 stack,
+then the value as for %store/vif. The write to the member is scheduled
+after the delay. If the handle is null, the simulation stops with a
+fatal error that gives the <file> and <line> of the access.
+
 * %assign/wr <vpi-label>, <delay>
 * %assign/wr/d <vpi-label>, <delayx>
 * %assign/wr/e <vpi-label>
@@ -199,6 +207,37 @@ The %assign/wr/d variation gets the delay from integer register
 The %assign/wr/e variation uses the information in the thread
 event control registers to determine when to perform the assign.
 %evctl is used to set the event control information.
+
+* %assoc/ix/str <var-label>, <idx>, <warn>
+* %assoc/ix/v <var-label>, <idx>, <warn>
+
+Pop a key from the string or vec4 stack and look it up in the
+associative array <var-label>. If the key is there, its slot goes to
+index register <idx> and flag 4 is cleared, so that the %load/dar and
+%store/dar instructions can access the entry. If it is not there, or
+the vec4 key has x or z bits, flag 4 is set, and if <warn> is 1 (a
+read) a warning is printed.
+
+* %assoc/ix/str/w "<code>", <var-label>
+* %assoc/ix/v/w "<code>", <var-label>
+
+These are the write forms: a missing key is added, and if the variable
+is still null an empty associative array of the type <code> is made
+first. The slot always goes to index register 3. A vec4 key with x or
+z bits sets flag 4 and adds nothing.
+
+* %assoc/iter/str <var-label>, <op>
+* %assoc/iter/v <var-label>, <op>
+
+Pop a key and push the first (<op> 0), last (1), next (2) or previous
+(3) key of the associative array. Flag 4 is set if there is one. If
+there is not, the popped key is pushed back unchanged and flag 4 is
+cleared.
+
+* %assoc/delete <var-label>
+
+Remove the entry of the associative array whose slot is in index
+register 3, unless flag 4 is set.
 
 * %blend
 
@@ -562,6 +601,16 @@ event object for it, so there is no functor to name and the event is
 found through the class object instead. If the popped object is nil,
 this reports an error and triggers nothing.
 
+* %event/vif "member", <file>, <line>
+
+Pop a virtual interface handle from the object stack and an edge from
+the vec4 stack, and find the event for that edge of the named member
+of the interface instance. The edge is 0 for any change, 1 for
+posedge, 2 for negedge and 3 for either edge. A named event member is
+its own event. The event is kept for the %wait/vif that follows. If
+the handle is null, the simulation stops with a fatal error that gives
+the <file> and <line> of the access.
+
 * %file_line <file> <line> <description>
 
 This command emits the provided file and line information along with
@@ -789,6 +838,13 @@ The %load/dar/str is similar, but the variable is a dynamic array of
 strings, and there is an index value in index register 3.
 (See also %store/dar/str)
 
+* %load/dar/obj <var-label>
+
+The %load/dar/obj pushes a class handle from a dynamic array, queue or
+associative array of class handles onto the object stack. The index
+is in index register 3, and an index that is negative, undefined or
+out of range pushes a null handle. (See also %store/dar/obj)
+
 
 * %load/v <bit>, <functor-label>, <wid> (XXXX Old implementation)
 
@@ -912,6 +968,7 @@ The supported types are:
          "sb<N>"    - signed bool <N>-bits
 	 "r"        - real
 	 "S"        - SystemVerilog string
+	 "o"        - class handle
 
 * %nor
 
@@ -1085,8 +1142,11 @@ basically an implementation of <string>.putc(<muxr>, <val>) where
 * %qpop/f/str <functor-label>
 * %qpop/b/v <functor-label>
 * %qpop/f/v <functor-label>
+* %qpop/b/obj <functor-label>
+* %qpop/f/obj <functor-label>
 
-Pop values from a dynamic queue object.
+Pop values from a dynamic queue object. The /obj forms push the class
+handle onto the object stack.
 
 * %qslice
 
@@ -1095,6 +1155,14 @@ queue object from the object stack, and push a new queue with the
 elements from the low to the high bound, inclusive. The bounds are
 signed and are clamped to the queue. If either bound is X/Z, or the
 low bound is above the high bound, the new queue is empty.
+
+* %queue/copy <wid>, <max-size>, <type>
+
+Pop a queue or dynamic array from the object stack and push an independent
+queue of the specified type ("vec4", "real", "string" or "object").
+Only "vec4" uses the element width <wid>. A null source gives an empty
+queue. A nonzero <max-size> limits the copy to the first <max-size>
+elements and issues a warning if any elements are discarded.
 
 * %ref/bind <var-label>
 * %ref/get <var-label>
@@ -1295,6 +1363,17 @@ The %store/stra targets an array.
 The %store/dar/str is similar, but the target is a dynamic array of
 string string. The index is taken from signed index register 3.
 
+* %store/dar/obj <var-label>
+* %store/qdar/obj <var-label>, <max-idx>
+* %store/qf/obj <var-label>, <max-idx>
+* %store/qb/obj <var-label>, <max-idx>
+* %store/qobj/obj <var-label>, <max-idx>
+* %qinsert/obj <var-label>, <max-idx>
+
+These are the forms of the dynamic array and queue instructions for
+arrays of class handles. They pop the class handle (or for
+%store/qobj/obj the source array) from the object stack.
+
 * %store/vec4 <var-label>, <offset>, <wid>
 * %store/vec4a <var-label>, <addr>, <offset>
 
@@ -1444,6 +1523,13 @@ list of threads that wait for its event property <pid>, see
 so that the thread holds on to it while it waits, and the code that
 follows must pop it. If the popped object is nil, this reports an
 error, pushes nil, and the thread does not wake up again.
+
+* %wait/vif
+
+Wait for any of the events that the %event/vif instructions right
+before this one found. The handles are read when the wait starts, so
+a later change of a virtual interface variable does not redirect a
+pending wait.
 
 * %xnor
 

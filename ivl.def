@@ -190,6 +190,7 @@ ivl_nexus_ptr_switch
 ivl_parameter_basename
 ivl_parameter_expr
 ivl_parameter_file
+ivl_parameter_is_specparam
 ivl_parameter_is_type
 ivl_parameter_lineno
 ivl_parameter_local
@@ -203,10 +204,13 @@ ivl_path_condit
 ivl_path_condition_key
 ivl_path_condition_text
 ivl_path_delay
+ivl_path_destination_index
 ivl_path_is_condit
 ivl_path_is_parallel
+ivl_path_scalar_source
 ivl_path_scope
 ivl_path_source
+ivl_path_source_bit
 ivl_path_source_negedge
 ivl_path_source_posedge
 
@@ -297,6 +301,7 @@ ivl_scope_file
 ivl_scope_func_type
 ivl_scope_func_signed
 ivl_scope_func_width
+ivl_scope_has_hierarchical_name
 ivl_scope_hold
 ivl_scope_holds
 ivl_scope_is_auto
@@ -308,6 +313,7 @@ ivl_scope_lpms
 ivl_scope_lpm
 ivl_scope_mod_module_ports
 ivl_scope_mod_module_port_name
+ivl_scope_mod_module_port_range
 ivl_scope_mod_module_port_type
 ivl_scope_mod_module_port_width
 ivl_scope_mod_module_port_buffer
@@ -481,6 +487,8 @@ ivl_switch_type
 ivl_switch_width
 
 ivl_tchk_group
+ivl_type_assoc_key
+ivl_type_assoc_kind
 ivl_type_base
 ivl_type_element
 ivl_type_enumtype

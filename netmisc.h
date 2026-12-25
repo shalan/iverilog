@@ -231,6 +231,8 @@ extern NetExpr*cast_to_real(NetExpr*expr);
  * A null input expression is returned unchanged.
  */
 extern NetExpr*condition_reduce(NetExpr*expr);
+extern bool is_whole_unpacked_array_expr(const NetExpr*expr);
+extern NetExpr*condition_reduce(Design*des, NetExpr*expr);
 
 /*
  * This function transforms an expression by cropping the high bits
@@ -431,12 +433,24 @@ class dollar_queue_scope {
 
 class PExpr;
 
+extern NetNet* make_array_method_iterator(NetScope*scope, const LineInfo&loc,
+					   ivl_type_t item_type, perm_string item_name);
+
+/*
+ * The stream_rval flag says that the expression is the source of an
+ * assignment (or of an assignment-like context) to a target that is
+ * context_width bits wide. A streaming concatenation is only allowed
+ * there. widen_context_only preserves self-determined evaluation when
+ * the expression already meets or exceeds the context width.
+ */
 extern NetExpr* elab_and_eval(Design*des, NetScope*scope,
 			      PExpr*pe, int context_width,
                               bool need_const =false,
                               bool annotatable =false,
 			      ivl_variable_type_t cast_type =IVL_VT_NO_TYPE,
-			      bool force_unsigned =false);
+			      bool force_unsigned =false,
+			      bool stream_rval =false,
+			      bool widen_context_only =false);
 
 /*
  * This form of elab_and_eval uses the ivl_type_t to carry type
@@ -446,6 +460,24 @@ extern NetExpr* elab_and_eval(Design*des, NetScope*scope,
 extern NetExpr* elab_and_eval(Design*des, NetScope*scope,
 			      PExpr*expr, ivl_type_t lv_net_type,
 			      bool need_const);
+
+/*
+ * Elaborate the index of an associative array as a key of the array's
+ * index type: a string, a value of the integral index type, or a
+ * self-determined integral value for the wildcard index [*].
+ */
+class netassoc_t;
+extern NetExpr* elab_assoc_key(Design*des, NetScope*scope,
+			       const netassoc_t*assoc, PExpr*key);
+
+/*
+ * The array manipulation methods (IEEE1800-2017 7.12) by kind: locator
+ * (7.12.1), ordering (7.12.2) and reduction (7.12.3). The ordering
+ * methods do not apply to associative arrays.
+ */
+extern bool is_array_locator_method(perm_string name);
+extern bool is_array_ordering_method(perm_string name);
+extern bool is_array_reduction_method(perm_string name);
 
 /*
  * This function is a variant of elab_and_eval that elaborates and
@@ -486,6 +518,16 @@ extern NetExpr* elaborate_rval_expr(Design *des, NetScope *scope,
  */
 extern NetExpr* elaborate_ref_argument(Design*des, NetScope*scope,
 				       const NetNet*formal, PExpr*expr);
+
+/*
+ * Elaborate the actual argument <expr> of a function call for the
+ * output or inout formal <formal>. The result is a NetESignal for the
+ * variable or array word that the value of the formal is copied to
+ * when the function returns, or nil after reporting an error. (See
+ * elab_expr.cc)
+ */
+extern NetExpr* elaborate_output_argument(Design*des, NetScope*scope,
+					  const NetNet*formal, PExpr*expr);
 
 extern bool evaluate_range(Design*des, NetScope*scope, const LineInfo*li,
                            const pform_range_t&range,

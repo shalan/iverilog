@@ -1204,6 +1204,9 @@ NetEConst* NetESelect::eval_tree()
 	    const NetEConst*base = dynamic_cast<NetEConst*>(base_.get());
 
 	    if (base == 0) return 0;
+	      // Nothing to fold (e.g. a word of an associative array,
+	      // whose index can be wider than a long).
+	    if (expr == 0) return 0;
 
 	    bval = base->value().as_long();
       }
@@ -1214,6 +1217,14 @@ NetEConst* NetESelect::eval_tree()
       verinum oval (verinum::V0, expr_width(), true);
 
       verinum::V pad_bit = verinum::Vx;
+	// A select from a string constant (e.g. a string parameter) is a
+	// character select: index 0 is the leftmost character, and an index
+	// out of range gives 8'h00.
+      if (base_ && expr->expr_type() == IVL_VT_STRING) {
+	    long nchar = eval.len() / 8;
+	    bval = (bval >= 0 && bval < nchar) ? (nchar - 1 - bval) * 8 : -1;
+	    pad_bit = verinum::V0;
+      }
       if (base_ == 0) {
 
 	      /* If the base is NULL (different from 0) then this
@@ -1372,8 +1383,10 @@ NetExpr*NetETernary::blended_arguments_(const NetExpr*te, const NetExpr*fe) cons
 	    verinum::V tv = idx < tsize? t->value().get(idx) : verinum::V0;
 	    verinum::V fv = idx < fsize? f->value().get(idx) : verinum::V0;
 
-	    if (tv == fv) val.set(idx, tv);
-	    else val.set(idx, verinum::Vx);
+	    if (tv == fv && (tv == verinum::V0 || tv == verinum::V1))
+	          val.set(idx, tv);
+	    else
+	          val.set(idx, verinum::Vx);
       }
       val.has_sign(has_sign());
 

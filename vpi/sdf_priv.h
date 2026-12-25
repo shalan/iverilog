@@ -64,9 +64,17 @@ struct sdf_delval_list_s {
       struct sdf_delay_s error[12];
 };
 
+/* One end of a module path: a port, or one declared bit of it. */
+struct sdf_path_port {
+      char*name;
+      bool selected;
+      int index;
+      int edge;
+};
+
 struct sdf_path_s {
-      char*src;
-      char*dst;
+      struct sdf_path_port src;
+      struct sdf_path_port dst;
 };
 
 struct port_with_edge_s {
@@ -97,18 +105,19 @@ struct sdf_tchk_port_s {
 struct interconnect_port_s {
       char* name;
       bool has_index;
-      int index; // invalid if has_index is false
+      unsigned long index; // invalid if has_index is false
 };
 
+/* A malformed INSTANCE selects nothing: its CELL is read and not annotated. */
+extern void sdf_clear_instance(void);
 extern void sdf_select_instance(const char*celltype, const char*inst,
                                 const int sdf_lineno);
 
 extern bool sdf_increment;
-extern void sdf_cond_iopath_delays(const char*key, bool ifnone, int edge, const char*src, const char*dst,
+
+/* IOPATH, with the key of its COND expression, or for CONDELSE. */
+extern void sdf_cond_iopath_delays(const char*key, bool ifnone, struct sdf_path_port src, struct sdf_path_port dst,
                                    const struct sdf_delval_list_s*values, int line);
-extern void sdf_iopath_delays(int vpi_edge, const char*src, const char*dst,
-                              const struct sdf_delval_list_s*delval,
-                              const int sdf_lineno);
 
 extern void sdf_interconnect_delays(struct interconnect_port_s port1,
                                     struct interconnect_port_s port2,
@@ -123,13 +132,13 @@ extern void sdf_port_delays(struct interconnect_port_s port,
 
 /* DEVICE: every module path to the named output, or to all outputs of the
    cell when no port is named. */
-extern void sdf_device_delays(const char*port,
+extern void sdf_device_delays(const struct sdf_path_port*port,
                               const struct sdf_delval_list_s*delval_list,
                               const int sdf_lineno);
 
 /* PATHPULSE and PATHPULSEPERCENT: the pulse limits of the paths from src to
    dst, or of every path of the cell when no path is named. */
-extern void sdf_pathpulse(bool percent, const char*src, const char*dst,
+extern void sdf_pathpulse(bool percent, struct sdf_path_s ends,
                           struct sdf_delay_s reject, struct sdf_delay_s error,
                           const int sdf_lineno);
 

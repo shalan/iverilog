@@ -91,6 +91,11 @@ extern void draw_lpm_substitute(ivl_lpm_t net);
    plain array-to-array assignment and for passing an array to a subroutine. */
 extern int draw_array_copy(ivl_signal_t dst, ivl_expr_t rval);
 
+/* The canonical word address in the source array of an unpacked array copy
+   that corresponds to the given word of the destination array. */
+extern unsigned array_copy_src_word(ivl_signal_t dst, ivl_signal_t src,
+				    unsigned dst_word);
+
 extern void draw_ufunc(ivl_expr_t expr);
 
 /*
@@ -264,12 +269,25 @@ extern void draw_eval_string(ivl_expr_t ex);
  * and pushes the object onto the object stack.
  */
 extern int draw_eval_object(ivl_expr_t ex);
+extern int draw_bounded_queue_copy(ivl_type_t type);
+
+/*
+ * Push the object that holds a class property onto the object stack,
+ * and get its class type. In a nested path (a.b.c) the object is given
+ * by the base expression of the property (ivl_expr_oper2), and the
+ * property has no signal.
+ */
+extern void draw_property_object_base(ivl_expr_t prop);
+extern ivl_type_t property_object_type(ivl_expr_t prop);
 
 /*
  * Emit vvp for $ivl_queue_method$find* / find*_with when the call appears
  * as a vector SFUNC (e.g. find_first with (...) returning int).
  */
 extern int draw_queue_method_find_sfunc(ivl_expr_t expr);
+extern int draw_queue_sort_keys(ivl_statement_t net);
+extern int draw_fixed_array_sort_keys(ivl_statement_t net);
+extern int draw_fixed_array_method_sfunc(ivl_expr_t expr);
 
 extern int show_stmt_assign(ivl_statement_t net);
 extern void show_stmt_file_line(ivl_statement_t net, const char*desc);
@@ -305,6 +323,29 @@ extern unsigned local_count;
 extern unsigned thread_count;
 
 extern void darray_new(ivl_type_t element_type, unsigned size_reg);
+
+/*
+ * Evaluate the word select of a dynamic array, queue or associative
+ * array variable into index register reg (flag 4 set when undefined).
+ * For an associative array the word is a key, and the mode says what
+ * to do with it: a READ looks it up and warns when it is missing or has
+ * x/z bits (IEEE1800-2017 7.8.6), a LOOKUP (exists(), delete()) does
+ * not warn, and a WRITE adds a missing key.
+ */
+enum darray_word_mode {
+      DARRAY_WORD_READ = 0,
+      DARRAY_WORD_LOOKUP,
+      DARRAY_WORD_WRITE
+};
+
+extern void draw_eval_darray_word(ivl_signal_t sig, ivl_expr_t word_ex,
+				  unsigned reg, enum darray_word_mode mode);
+
+/*
+ * The associative array methods: exists() and first(), last(), next(),
+ * prev(). The int result is pushed to the vec4 stack.
+ */
+extern int draw_assoc_method_vec4(ivl_expr_t expr);
 
 /*
  * These are various statement code generators.

@@ -397,6 +397,15 @@ NetNet* NetEBPow::synthesize(Design*des, NetScope*scope, NetExpr*root)
       if (real_args) width = 1;
       else width = expr_width();
 
+	// The target reads the base as signed when the exponent is
+	// signed. Zero-extend an unsigned base by one bit so that it
+	// keeps its value, and crop that bit from the result below.
+      bool pad_base = !real_args && right_->has_sign() && !left_->has_sign();
+      if (pad_base) {
+	    width += 1;
+	    lsig = pad_to_width(des, lsig, width, *this);
+      }
+
       NetPow*powr = new NetPow(scope, scope->local_symbol(), width,
 			       lsig->vector_width(),
 			       rsig->vector_width());
@@ -417,6 +426,9 @@ NetNet* NetEBPow::synthesize(Design*des, NetScope*scope, NetExpr*root)
       osig->local_flag(true);
 
       connect(powr->pin_Result(), osig->pin(0));
+
+      if (pad_base)
+	    osig = crop_to_width(des, osig, width - 1);
 
       return osig;
 }
@@ -1432,6 +1444,17 @@ NetNet* NetETernary::synthesize(Design *des, NetScope*scope, NetExpr*root)
  */
 NetNet* NetESignal::synthesize(Design*des, NetScope*scope, NetExpr*root)
 {
+	// The net functors and structural system functions do not
+	// handle string values, so a string variable cannot be read
+	// here.
+      if (net_->data_type() == IVL_VT_STRING) {
+	    cerr << get_fileline() << ": sorry: String variable `"
+	         << net_->name() << "` is not supported in a continuous"
+	         << " assignment or other net expression." << endl;
+	    des->errors += 1;
+	    return 0;
+      }
+
 	// If this is a synthesis with a specific value for the
 	// signal, then replace it (here) with a constant value.
       if (net_->scope()==scope && net_->name()==scope->genvar_tmp) {
@@ -1597,6 +1620,22 @@ NetNet* NetESFunc::synthesize(Design*des, NetScope*scope, NetExpr*root)
 NetNet* NetEUFunc::synthesize(Design*des, NetScope*scope, NetExpr*root)
 {
       vector<NetNet*> eparms (parms_.size());
+
+	/* IEEE 1800-2023 13.4: A function with output or inout arguments
+	   can not be called in a continuous assignment or an event
+	   expression. */
+      const NetFuncDef*fdef = func_->func_def();
+      for (unsigned idx = 0; idx < fdef->port_count(); idx += 1) {
+	    NetNet::PortType ptype = fdef->port(idx)->port_type();
+	    if (ptype == NetNet::POUTPUT || ptype == NetNet::PINOUT) {
+		  cerr << get_fileline() << ": error: The function "
+		       << func_->basename() << " has an output or inout "
+		       << "argument, so it can not be called in a "
+		       << "continuous assignment or event expression." << endl;
+		  des->errors += 1;
+		  return 0;
+	    }
+      }
 
         /* Synthesize the arguments. */
       bool errors = false;

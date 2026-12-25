@@ -183,6 +183,14 @@ NetNet* PEConcat::elaborate_bi_net(Design*des, NetScope*scope,
       return elaborate_lnet_common_(des, scope, true, var_allowed_in_sv);
 }
 
+NetNet* PEStreamingConcat::elaborate_lnet(Design*des, NetScope*, bool) const
+{
+      cerr << get_fileline() << ": sorry: Streaming concatenation not "
+	   << "supported in l-values." << endl;
+      des->errors += 1;
+      return 0;
+}
+
 bool PEConcat::is_collapsible_net(Design*des, NetScope*scope,
                                   NetNet::PortType port_type) const
 {
@@ -499,7 +507,8 @@ bool PEIdent::eval_part_select_(Design*des, NetScope*scope, const NetNet*sig,
                         }
 		  } else {
 			midx = sig->sb_to_idx(prefix_indices, msb);
-			if (midx >= (long)sig->vector_width()) {
+			if (midx >= (long)sig->vector_width()
+			    || !sig->sb_is_valid(prefix_indices, msb)) {
 			      cerr << get_fileline() << ": error: Index " << sig->name()
 				   << "[" << msb << "] is out of range."
 				   << endl;

@@ -8,6 +8,7 @@ module test;
 
   class C;
     int q[$];
+    logic [0:7] frames[$];
   endclass
 
   C c;
@@ -26,15 +27,21 @@ module test;
     `check(r.size, 1);
     `check(r[0], 8);
 
+    c.frames = '{8'h80, 8'h01, 8'ha0};
+    r = c.frames.find_index() with (item[0]);
+    `check(r.size, 2);
+    `check(r[0], 0);
+    `check(r[1], 2);
+
     r = c.q.unique() with (item > 2);
-    `check(r.size, 5);
+    `check(r.size, 2);
     `check(r[0], 4);
-    `check(r[4], 3);
+    `check(r[1], 2);
 
     r = c.q.unique_index() with (item > 2);
-    `check(r.size, 6);
+    `check(r.size, 2);
     `check(r[0], 0);
-    `check(r[5], 7);
+    `check(r[1], 2);
 
     r = c.q.min();
     `check(r.size, 1);

@@ -20,6 +20,7 @@
 # include  "sys_priv.h"
 # include  "sdf_priv.h"
 # include  <ctype.h>
+# include  <limits.h>
 # include  <math.h>
 # include  <stdlib.h>
 # include  <string.h>
@@ -41,7 +42,11 @@ static vpiHandle sdf_callh = 0;
 static vpiHandle sdf_cur_cell;
 static vpiHandle*wildcard_cells;
 static size_t wildcard_count, wildcard_capacity;
-static bool wildcard_instance;
+static enum {
+      SDF_NO_INSTANCE,
+      SDF_SINGLE_INSTANCE,
+      SDF_WILDCARD_INSTANCE
+} instance_kind;
 /* New timing checks require the selected instance to match the SDF CELLTYPE. Keep
    existing annotation kinds' historical mismatch behavior unchanged. */
 static int sdf_cur_cell_type_matches;
@@ -66,11 +71,12 @@ static void collect_wildcard_cells(vpiHandle scope, const char*celltype)
       }
 }
 
-/* Named and empty INSTANCE entries retain their existing single-cell
-   diagnostics. A wildcard selects zero or more exact module definitions. */
+/* A malformed INSTANCE has no targets. A legal empty INSTANCE selects
+   the annotation scope. A wildcard selects all matching definitions. */
 static bool select_record_target(size_t index)
 {
-      if (!wildcard_instance) return index == 0;
+      if (instance_kind == SDF_NO_INSTANCE) return false;
+      if (instance_kind == SDF_SINGLE_INSTANCE) return index == 0;
       if (index >= wildcard_count) return false;
       sdf_cur_cell = wildcard_cells[index];
       return true;
@@ -93,14 +99,12 @@ static double sdf_delay_scale(vpiHandle scope)
       return sdf_timescale / pow(10.0, (double)unit);
 }
 
-/* Check accumulated INTERCONNECT values using the receiver's rounding and
-   global scaling. The runtime also validates real writes; this preflight
-   preserves the SDF filename and line in its out-of-range diagnostic. */
-static bool interconnect_increment_fits(double value, vpiHandle scope)
+/* Round a delay in module units to the local precision, then scale it
+   to simulation ticks. A null result only checks the range. */
+static bool sdf_effective_delay_ticks(double value, vpiHandle scope, s_vpi_time *result)
 {
       if (!isfinite(value)) return false;
-      /* Retain negative totals; only their effective scheduling ticks clamp. */
-      if (value < 0.0) return true;
+      if (value < 0.0) value = 0.0;
       int precision = vpi_get(vpiTimePrecision, scope);
       int shift = vpi_get(vpiTimeUnit, scope) - precision;
       double rounded = value * pow(10.0, shift) + 0.5;
@@ -112,9 +116,36 @@ static bool interconnect_increment_fits(double value, vpiHandle scope)
             if (ticks > (~(PLI_UINT64)0) / 10) return false;
             ticks *= 10;
       }
+      if (result) {
+            result->type = vpiSimTime;
+            result->high = ticks >> 32;
+            result->low = (PLI_UINT32)ticks;
+      }
       return true;
 }
 static char* sdf_fname = NULL;
+
+static bool path_terminal_matches(struct sdf_path_port port, vpiHandle expr)
+{
+      if (!expr) return false;
+      int type = vpi_get(vpiType, expr);
+      bool is_bit = type == vpiNetBit || type == vpiRegBit;
+      if (port.selected != is_bit) return false;
+      if (is_bit) {
+            if (vpi_get(vpiIndex, expr) != port.index) return false;
+            expr = vpi_handle(vpiParent, expr);
+      }
+      const char*name = expr ? vpi_get_str(vpiName, expr) : 0;
+      return name && strcmp(port.name, name) == 0;
+}
+
+/* Add the declared bit to diagnostics only for indexed terminals. */
+static const char* path_index_suffix(struct sdf_path_port port, char buf[32])
+{
+      buf[0] = 0;
+      if (port.selected) snprintf(buf, 32, "[%d]", port.index);
+      return buf;
+}
 
 /* Only module paths have pulse limits that an SDF file can set. */
 static void sdf_warn_pulse_limits(const struct sdf_delval_list_s*list,
@@ -157,21 +188,26 @@ static void sdf_cell_iopaths_clear(void)
       sdf_cell_iopath_count = 0;
 }
 
-static void sdf_note_iopath(int vpi_edge, const char*src, const char*dst,
+static void sdf_note_iopath(struct sdf_path_port src, struct sdf_path_port dst,
                             const int sdf_lineno)
 {
-      size_t len = strlen(src) + strlen(dst) + 16;
+      char src_bit[32], dst_bit[32];
+      path_index_suffix(src, src_bit);
+      path_index_suffix(dst, dst_bit);
+      size_t len = strlen(src.name) + strlen(dst.name) + 80;
       char*name = malloc(len);
-      snprintf(name, len, "%d %s %s", vpi_edge, src, dst);
+      snprintf(name, len, "%d %s%s %s%s", src.edge, src.name, src_bit,
+               dst.name, dst_bit);
       for (size_t idx = 0; idx < sdf_cell_iopath_count; idx += 1) {
 	    if (strcmp(sdf_cell_iopaths[idx], name) != 0) continue;
 	    free(name);
 	    sdf_repeated_iopath_count += 1;
 	    if (sdf_flag_warning)
-		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s -> %s is given again "
+		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s%s -> %s%s is given again "
 		             "for the same cell; this entry replaces the earlier "
 		             "one on every path between the two pins.\n",
-		             sdf_fname, sdf_lineno, src, dst);
+		             sdf_fname, sdf_lineno, src.name, src_bit,
+		             dst.name, dst_bit);
 	    return;
       }
       if (sdf_cell_iopath_count == sdf_cell_iopath_capacity) {
@@ -247,14 +283,20 @@ void sdf_warn_file_line(const int sdf_lineno)
  * handling items discovered in the parse.
  */
 
-void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf_lineno)
+void sdf_clear_instance(void)
 {
       sdf_cell_iopaths_clear();
+      instance_kind = SDF_NO_INSTANCE;
+      sdf_cur_cell = NULL;
       sdf_cur_cell_type_matches = 0;
-      wildcard_instance = cellinst == NULL;
       wildcard_count = 0;
-      if (wildcard_instance) {
-            sdf_cur_cell = NULL;
+}
+
+void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf_lineno)
+{
+      sdf_clear_instance();
+      if (!cellinst) {
+            instance_kind = SDF_WILDCARD_INSTANCE;
             collect_wildcard_cells(sdf_scope, celltype);
             sdf_cur_cell_type_matches = wildcard_count != 0;
             if (!wildcard_count && sdf_flag_warning)
@@ -263,6 +305,7 @@ void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf
             return;
       }
 
+      instance_kind = SDF_SINGLE_INSTANCE;
 	/* First follow the hierarchical parts of the cellinst name to
 	   get to the cell that I'm looking for. */
       vpiHandle scope = sdf_scope;
@@ -399,6 +442,135 @@ static void expand_interconnect_increment(const struct sdf_delval_list_s*in,
       }
 }
 
+static vpiHandle selected_interconnect_bit(vpiHandle port, struct interconnect_port_s endpoint,
+                                           const int sdf_lineno)
+{
+      if (!endpoint.has_index) return port;
+      vpiHandle bit = endpoint.index <= INT_MAX
+                    ? vpi_handle_by_index(port, (int)endpoint.index) : 0;
+      if (!bit)
+            vpi_printf("SDF ERROR: %s:%d: INTERCONNECT port %s has no bit [%lu].\n",
+                       sdf_fname, sdf_lineno, endpoint.name, endpoint.index);
+      return bit;
+}
+
+/* port_delay, when given, holds the delays that the load port has of its own
+ * from a PORT entry. They are in series with this path, and an absolute
+ * INTERCONNECT value is the whole delay from its source, so the path gets
+ * what the port delay does not already provide. */
+static bool sdf_fill_interconnect(vpiHandle scope, s_vpi_time *values,
+                                  const struct sdf_delval_list_s *list,
+                                  bool increment, const double *port_delay,
+                                  int lineno)
+{
+      double scale = sdf_delay_scale(scope);
+      bool below_port_delay = false;
+      for (int idx = 0; idx < list->count; ++idx) {
+            values[idx].type = vpiScaledRealTime;
+            if (!list->val[idx].defined) continue;
+
+            double value = list->val[idx].value * scale;
+            if (increment) value += values[idx].real;
+            if (port_delay) {
+                  value -= port_delay[idx];
+                  if (value < 0.0) {
+                        if (sdf_flag_warning && !below_port_delay)
+                              vpi_printf("SDF WARNING: %s:%d: INTERCONNECT delay is "
+                                         "less than the PORT delay of its load; "
+                                         "the PORT delay is used.\n",
+                                         sdf_fname, lineno);
+                        below_port_delay = true;
+                        value = 0.0;
+                  }
+            }
+            if (sdf_flag_inform)
+                  vpi_printf("SDF INFO: %s:%d: Putting delay: %f for index %d\n",
+                             sdf_fname, lineno, value, idx);
+            if (increment && !sdf_effective_delay_ticks(value, scope, NULL)) {
+                  vpi_printf("SDF WARNING: %s:%d: INTERCONNECT increment "
+                             "is outside the simulation time range; delays unchanged.\n",
+                             sdf_fname, lineno);
+                  return false;
+            }
+            values[idx].real = value;
+      }
+      return true;
+}
+
+/* For a vector read/modify/write, read each matching receiver bit. A word
+ * read cannot express different retained values. Stage every new value so
+ * one out-of-range increment cannot partially update the receiving port. */
+static bool sdf_update_interconnect_bits(vpiHandle path, vpiHandle src, vpiHandle dst,
+                                         vpiHandle scope, const s_vpi_delay *layout,
+                                         const struct sdf_delval_list_s *list,
+                                         bool increment, int lineno)
+{
+      struct bit_update {
+            vpiHandle path;
+            s_vpi_time values[12];
+      };
+      unsigned width = vpi_get(vpiSize, dst);
+      struct bit_update *bits = calloc(width, sizeof *bits);
+      if (!bits) {
+            vpi_printf("SDF ERROR: %s:%d: Cannot allocate INTERCONNECT bit delays.\n",
+                       sdf_fname, lineno);
+            return true;
+      }
+      vpiHandle src_bits = vpi_iterate(vpiBit, src);
+      vpiHandle dst_bits = vpi_iterate(vpiBit, dst);
+      bool handled = false;
+      bool uniform = true;
+      s_vpi_delay delays = *layout;
+      for (unsigned idx = 0; idx < width; ++idx) {
+            vpiHandle a = src_bits ? vpi_scan(src_bits) : NULL;
+            vpiHandle b = dst_bits ? vpi_scan(dst_bits) : NULL;
+            if (!a) src_bits = NULL;
+            if (!b) dst_bits = NULL;
+            bits[idx].path = a && b ? vpi_handle_multi(vpiInterModPath, a, b) : NULL;
+            if (!bits[idx].path) goto done;
+      }
+      handled = true;
+      for (unsigned idx = 0; idx < width; ++idx) {
+            delays.da = bits[idx].values;
+            vpi_get_delays(bits[idx].path, &delays);
+            if (!sdf_fill_interconnect(scope, delays.da, list, increment, NULL, lineno))
+                  goto done;
+            for (int slot = 0; slot < list->count; ++slot)
+                  if (delays.da[slot].real != bits[0].values[slot].real) uniform = false;
+      }
+      if (uniform) {
+            delays.da = bits[0].values;
+            vpi_put_delays(path, &delays);
+      } else {
+            for (unsigned idx = 0; idx < width; ++idx) {
+                  delays.da = bits[idx].values;
+                  vpi_put_delays(bits[idx].path, &delays);
+            }
+      }
+done:
+      if (src_bits) vpi_free_object(src_bits);
+      if (dst_bits) vpi_free_object(dst_bits);
+      free(bits);
+      return handled;
+}
+
+/* Read the delay a load port has from a PORT entry. */
+static bool sdf_get_port_delay(vpiHandle port, double port_delay[12])
+{
+      bool found = false;
+      s_vpi_time values[12] = {{0}};
+      s_vpi_delay delays = {0};
+      delays.da = values;
+      delays.no_of_delays = 12;
+      delays.time_type = vpiScaledRealTime;
+      vpi_get_delays(port, &delays);
+      for (int idx = 0; idx < 12; idx += 1) {
+            port_delay[idx] = values[idx].real;
+            if (port_delay[idx] != 0.0) found = true;
+      }
+      return found;
+}
+
 static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struct interconnect_port_s port2,
                              const struct sdf_delval_list_s*delval_list,
                              bool increment,
@@ -406,9 +578,6 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
 {
       struct sdf_delval_list_s expanded;
       bool any_defined = true;
-      double port_delay[12];
-      bool has_port_delay = false;
-      bool below_port_delay = false;
       if (increment) {
             any_defined = false;
             expand_interconnect_increment(delval_list, &expanded);
@@ -430,147 +599,59 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
 	    return;
       }
 
-	// The load can have a delay of its own from a PORT entry, which is
-	// in series with this path. An absolute INTERCONNECT value is the
-	// whole delay from this source, so the path gets what the port
-	// delay does not already provide.
-      if (!increment && !port2.has_index) {
-	    s_vpi_delay delays;
-	    struct t_vpi_time delay_vals[12];
-	    memset(delay_vals, 0, sizeof delay_vals);
-	    delays.da = delay_vals;
-	    delays.no_of_delays = 12;
-	    delays.time_type = vpiScaledRealTime;
-	    delays.mtm_flag = 0;
-	    delays.append_flag = 0;
-	    delays.pulsere_flag = 0;
-	    vpi_get_delays(port2_handle, &delays);
-	    for (int idx = 0; idx < 12; idx += 1) {
-		  port_delay[idx] = delay_vals[idx].real;
-		  if (port_delay[idx] != 0.0) has_port_delay = true;
-	    }
-	    if (has_port_delay) {
-		  expand_interconnect_increment(delval_list, &expanded);
-		  delval_list = &expanded;
-	    }
+      double port_delay[12];
+      bool has_port_delay = !increment && !port2.has_index
+                         && sdf_get_port_delay(port2_handle, port_delay);
+      if (has_port_delay) {
+            expand_interconnect_increment(delval_list, &expanded);
+            delval_list = &expanded;
       }
 
-	// Check whether we have a single bit of a port for port1
-      if (port1.has_index) {
-	    vpiHandle iter, vpi_port_bit;
-	    iter = vpi_iterate(vpiBit, port1_handle);
-
-	    if (!iter) {
-		  vpi_printf("SDF ERROR: %s:%d: Could not find vpiBit iterator for port1!\n", sdf_fname, sdf_lineno);
-		  return;
-	    }
-
-	    while ((vpi_port_bit = vpi_scan(iter))) {
-		  int bit = vpi_get(vpiBit, vpi_port_bit);
-
-		    // If we found the correct vpiPortBit, replace the port with it
-		  if (port1.index == bit) {
-			if (sdf_flag_inform) vpi_printf("SDF INFO: %s:%d: Substituting vpiPort with vpiPortBit for port1\n", sdf_fname, sdf_lineno);
-			port1_handle = vpi_port_bit;
-			vpi_release_handle(iter); // Free the iterator
-			break;
-		  }
-	    }
-      }
-
-	// Check whether we have a single bit of a port for port2
-      if (port2.has_index) {
-	    vpiHandle iter, vpi_port_bit;
-	    iter = vpi_iterate(vpiBit, port2_handle);
-
-	    if (!iter) {
-		  vpi_printf("SDF ERROR: %s:%d: Could not find vpiBit iterator for port2!\n", sdf_fname, sdf_lineno);
-		  return;
-	    }
-
-	    while ((vpi_port_bit = vpi_scan(iter))) {
-		  int bit = vpi_get(vpiBit, vpi_port_bit);
-
-		    // If we found the correct vpiPortBit, replace the port with it
-		  if (port2.index == bit) {
-			if (sdf_flag_inform) vpi_printf("SDF INFO: %s:%d: Substituting vpiPort with vpiPortBit for port2\n", sdf_fname, sdf_lineno);
-			port2_handle = vpi_port_bit;
-			vpi_release_handle(iter); // Free the iterator
-			break;
-		  }
-	    }
-      }
+      port1_handle = selected_interconnect_bit(port1_handle, port1, sdf_lineno);
+      port2_handle = selected_interconnect_bit(port2_handle, port2, sdf_lineno);
+      if (!port1_handle || !port2_handle) return;
 
       /* Keep endpoint/index validation even when there is nothing to update.
        * Do not create or rewrite a delay object for an all-null increment. */
       if (!any_defined) return;
 
-      if (port1_handle && port2_handle) {
-	      // Get interModPath for the two ports
-	    vpiHandle intermodpath = vpi_handle_multi(vpiInterModPath, port1_handle, port2_handle);
-
-	    if (intermodpath) {
-		  if (sdf_flag_inform) vpi_printf("SDF INFO: %s:%d: Created a vpiInterModPath\n", sdf_fname, sdf_lineno);
-
-		    // INTERCONNECT is applied at the receiving port. Its module
-		    // can have different units from the CELL naming the path.
-		  vpiHandle delay_scope = vpi_handle(vpiScope, intermodpath);
-
-		  s_vpi_delay delays;
-		  struct t_vpi_time delay_vals[12];
-
-		    // Initialize delay structure
-		  delays.da = delay_vals;
-		  delays.no_of_delays = delval_list->count;
-		  delays.time_type = vpiScaledRealTime;
-		  delays.mtm_flag = 0;
-		  delays.append_flag = 0;
-		  delays.pulsere_flag = 0;
-		  vpi_get_delays(intermodpath, &delays);
-
-		  for (int idx = 0 ; idx < delval_list->count ; idx += 1) {
-			delay_vals[idx].type = vpiScaledRealTime;
-			if (delval_list->val[idx].defined) {
-			      double val = delval_list->val[idx].value * sdf_delay_scale(delay_scope);
-			      // Accumulate before validation: SDF performs read/modify/write.
-			      if (increment) val += delay_vals[idx].real;
-			      if (has_port_delay) {
-				    val -= port_delay[idx];
-				    if (val < 0.0) {
-					  if (sdf_flag_warning && !below_port_delay)
-						vpi_printf("SDF WARNING: %s:%d: INTERCONNECT delay is "
-						           "less than the PORT delay of its load; "
-						           "the PORT delay is used.\n",
-						           sdf_fname, sdf_lineno);
-					  below_port_delay = true;
-					  val = 0.0;
-				    }
-			      }
-			      if (sdf_flag_inform) vpi_printf("SDF INFO: %s:%d: Putting delay: %f for index %d\n",
-			                                      sdf_fname, sdf_lineno, val, idx);
-			      delay_vals[idx].real = val;
-			}
-		  }
-
-		    // Validate accumulated totals, not the individual increments.
-		  if (increment) {
-			for (int idx = 0; idx < delval_list->count; idx += 1) {
-			      if (!interconnect_increment_fits(delay_vals[idx].real, delay_scope)) {
-				    vpi_printf("SDF WARNING: %s:%d: INTERCONNECT increment "
-				               "is outside the simulation time range; delays unchanged.\n",
-				               sdf_fname, sdf_lineno);
-				    return;
-			      }
-			}
-		  }
-		    // Replace with the computed totals; append_flag remains zero.
-		  vpi_put_delays(intermodpath, &delays);
-	    } else {
-		  vpi_printf("SDF ERROR: %s:%d: Could not find intermodpath!\n", sdf_fname, sdf_lineno);
-	    }
-      } else {
-	    vpi_printf("SDF ERROR: %s:%d: Could not find handles for both ports!\n", sdf_fname, sdf_lineno);
+      vpiHandle path = vpi_handle_multi(vpiInterModPath, port1_handle, port2_handle);
+      if (!path) {
+            vpi_printf("SDF ERROR: %s:%d: Could not find intermodpath!\n", sdf_fname, sdf_lineno);
+            return;
       }
+      if (sdf_flag_inform)
+            vpi_printf("SDF INFO: %s:%d: Created a vpiInterModPath\n", sdf_fname, sdf_lineno);
+
+      vpiHandle scope = vpi_handle(vpiScope, path);
+      s_vpi_time values[12] = {{0}};
+      s_vpi_delay delays = {0};
+      delays.da = values;
+      delays.no_of_delays = delval_list->count;
+      delays.time_type = vpiScaledRealTime;
+
+      bool needs_old = increment;
+      for (int idx = 0; idx < delval_list->count; ++idx)
+            if (!delval_list->val[idx].defined) needs_old = true;
+      if (needs_old) {
+            if (!port1.has_index && !port2.has_index &&
+                vpi_get(vpiSize, port2_handle) > 1 &&
+                vpi_get(vpiSize, port1_handle) == vpi_get(vpiSize, port2_handle) &&
+                sdf_update_interconnect_bits(path, port1_handle, port2_handle, scope, &delays,
+                                             delval_list, increment, sdf_lineno)) return;
+            /* A vector without individual paths can still be a single
+             * representable delay object. Preserve its existing fields. */
+            values[0].real = NAN;
+            vpi_get_delays(path, &delays);
+            if (!isfinite(values[0].real)) {
+                  vpi_printf("SDF ERROR: %s:%d: Cannot read INTERCONNECT; delays unchanged.\n",
+                             sdf_fname, sdf_lineno);
+                  return;
+            }
+      }
+      if (sdf_fill_interconnect(scope, values, delval_list, increment,
+                                has_port_delay ? port_delay : NULL, sdf_lineno))
+            vpi_put_delays(path, &delays);
 }
 
 void sdf_interconnect_delays(struct interconnect_port_s port1, struct interconnect_port_s port2,
@@ -586,17 +667,22 @@ void sdf_interconnect_delays(struct interconnect_port_s port1, struct interconne
 
 /* Write one delay list to one module path of the current cell, as IOPATH and
  * DEVICE do. The list replaces the delays, or adds to them inside an
- * INCREMENT block. An empty value () keeps what the path has.
+ * INCREMENT block. An empty value () keeps what the path has. Return false,
+ * with the path unchanged, when a value does not fit the simulation time.
  *
- * A value written as (delay r-limit e-limit) also sets the pulse limits of
- * its transitions. Limits that the entry does not give are passed as NaN,
- * which keeps them: explicit limits stay as they are, and default limits go
- * on following the delay. */
-static void sdf_put_path_delays(vpiHandle path,
+ * Without pulse limits the values are written as simulation ticks, so an
+ * omitted one is kept exactly. A value written as (delay r-limit e-limit)
+ * also sets the pulse limits of its transitions. Limits that the entry does
+ * not give are passed as NaN, which keeps them: explicit limits stay as they
+ * are, and default limits go on following the delay. Only the scaled real
+ * format can say that. */
+static bool sdf_put_path_delays(vpiHandle path,
                                 const struct sdf_delval_list_s*list)
 {
       const bool increment = sdf_increment;
       const double scale = sdf_delay_scale(sdf_cur_cell);
+      const double tick = pow(10.0, vpi_get(vpiTimePrecision, 0)
+                                    - vpi_get(vpiTimeUnit, sdf_cur_cell));
       struct sdf_delval_list_s val, rej, err;
       bool has_value = false, has_limit = false;
       s_vpi_delay delays;
@@ -611,7 +697,7 @@ static void sdf_put_path_delays(vpiHandle path,
 	    has_limit = has_limit || list->reject[idx].defined
 	                          || list->error[idx].defined;
       }
-      if (!has_value && !has_limit) return;
+      if (!has_value && !has_limit) return true;
 
 	/* An increment is added to each of the twelve transition delays. */
       if (increment) {
@@ -628,7 +714,7 @@ static void sdf_put_path_delays(vpiHandle path,
       memset(da, 0, sizeof da);
       delays.da = da;
       delays.no_of_delays = val.count;
-      delays.time_type = vpiScaledRealTime;
+      delays.time_type = has_limit ? vpiScaledRealTime : vpiSimTime;
       delays.mtm_flag = 0;
       delays.append_flag = 0;
       delays.pulsere_flag = has_limit;
@@ -639,53 +725,65 @@ static void sdf_put_path_delays(vpiHandle path,
 	    const struct sdf_delay_s*part[3] = {&val.val[idx], &rej.val[idx],
 	                                        &err.val[idx]};
 	    for (int which = 0; which < step; which += 1) {
-		  cur[which].type = vpiScaledRealTime;
-		  if (part[which]->defined) {
-			double value = part[which]->value * scale;
-			if (increment) value += cur[which].real;
-			cur[which].real = value;
-		  } else if (which > 0) {
-			cur[which].real = NAN;
+		  cur[which].type = delays.time_type;
+		  if (!part[which]->defined) {
+			if (which > 0) cur[which].real = NAN;
+			continue;
 		  }
+		  double value = part[which]->value * scale;
+		  if (increment && has_limit) value += cur[which].real;
+		  else if (increment) value += tick * (4294967296.0 * cur[which].high
+		                                       + cur[which].low);
+		  if (!sdf_effective_delay_ticks(value, sdf_cur_cell,
+		                                 has_limit ? NULL : &cur[which]))
+			return false;
+		  if (has_limit) cur[which].real = value;
 	    }
       }
 
       /* A short replacement can regenerate X/Z delays even when
 	 its rise/fall values are unchanged. */
       vpi_put_delays(path, &delays);
+      return true;
 }
 
 /* DEVICE annotates every module path that ends at the named output, or
  * every module path of the cell when no output is named (IEEE 1364-2005
  * Table 16-1). A cell without module paths would need the delay on the
  * primitives that drive its outputs, which is not supported. */
-static void sdf_device_delays_cell(const char*port,
+static void sdf_device_delays_cell(const struct sdf_path_port*port,
                                    const struct sdf_delval_list_s*delval_list,
                                    const int sdf_lineno)
 {
       vpiHandle iter, path;
       int match_count = 0;
+      char suffix[32] = "";
 
       if (sdf_cur_cell == 0) return;
 
+      if (port) path_index_suffix(*port, suffix);
       iter = vpi_iterate(vpiModPath, sdf_cur_cell);
       if (iter) while ( (path = vpi_scan(iter)) ) {
 	    vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
-	    if (port && strcmp(port, vpi_get_str(vpiName, path_out)) != 0)
-		  continue;
-	    sdf_put_path_delays(path, delval_list);
+	    if (port && !path_terminal_matches(*port, path_out)) continue;
+	    if (!sdf_put_path_delays(path, delval_list))
+		  vpi_printf("SDF WARNING: %s:%d: DEVICE %s%s%sin %s is outside "
+		             "the simulation time range; delays unchanged.\n",
+		             sdf_fname, sdf_lineno, port ? port->name : "",
+		             suffix, port ? " " : "",
+		             vpi_get_str(vpiFullName, sdf_cur_cell));
 	    match_count += 1;
       }
 
       if (match_count == 0) {
-	    vpi_printf("SDF ERROR: %s:%d: Unable to match DEVICE %s%sin %s: "
+	    vpi_printf("SDF ERROR: %s:%d: Unable to match DEVICE %s%s%sin %s: "
 	               "no module path to annotate.\n", sdf_fname, sdf_lineno,
-	               port ? port : "", port ? " " : "",
+	               port ? port->name : "", suffix, port ? " " : "",
 	               vpi_get_str(vpiFullName, sdf_cur_cell));
       }
 }
 
-void sdf_device_delays(const char*port,
+void sdf_device_delays(const struct sdf_path_port*port,
                        const struct sdf_delval_list_s*delval_list,
                        const int sdf_lineno)
 {
@@ -790,8 +888,7 @@ void sdf_port_delays(struct interconnect_port_s port,
 struct sdf_pathpulse_s {
       struct sdf_pathpulse_s*next;
       vpiHandle cell;
-      char*src;
-      char*dst;
+      struct sdf_path_s ends;
       struct sdf_delay_s reject;
       struct sdf_delay_s error;
       int lineno;
@@ -799,7 +896,7 @@ struct sdf_pathpulse_s {
 static struct sdf_pathpulse_s*pathpulse_percent_head, **pathpulse_percent_tail;
 
 static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
-                               const char*src, const char*dst,
+                               struct sdf_path_s ends,
                                struct sdf_delay_s reject,
                                struct sdf_delay_s error, const int sdf_lineno)
 {
@@ -812,11 +909,11 @@ static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
 	    s_vpi_delay delays;
 	    struct t_vpi_time da[36];
 
-	    if (src) {
+	    if (ends.src.name) {
 		  vpiHandle path_in = vpi_handle(vpiExpr, vpi_handle(vpiModPathIn, path));
 		  vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
-		  if (strcmp(src, vpi_get_str(vpiName, path_in)) != 0) continue;
-		  if (strcmp(dst, vpi_get_str(vpiName, path_out)) != 0) continue;
+		  if (!path_terminal_matches(ends.src, path_in)) continue;
+		  if (!path_terminal_matches(ends.dst, path_out)) continue;
 	    }
 
 	    memset(da, 0, sizeof da);
@@ -837,15 +934,23 @@ static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
       }
 
       if (match_count == 0) {
-	    vpi_printf("SDF ERROR: %s:%d: Unable to match %s %s%s%s%sin %s\n",
-	               sdf_fname, sdf_lineno,
-	               percent ? "PATHPULSEPERCENT" : "PATHPULSE",
-	               src ? src : "", src ? " -> " : "", src ? dst : "",
-	               src ? " " : "", vpi_get_str(vpiFullName, cell));
+	    const char*kind = percent ? "PATHPULSEPERCENT" : "PATHPULSE";
+	    if (ends.src.name) {
+		  char src_suffix[32], dst_suffix[32];
+		  vpi_printf("SDF ERROR: %s:%d: Unable to match %s %s%s -> %s%s in %s\n",
+		             sdf_fname, sdf_lineno, kind,
+		             ends.src.name, path_index_suffix(ends.src, src_suffix),
+		             ends.dst.name, path_index_suffix(ends.dst, dst_suffix),
+		             vpi_get_str(vpiFullName, cell));
+	    } else {
+		  vpi_printf("SDF ERROR: %s:%d: Unable to match %s in %s\n",
+		             sdf_fname, sdf_lineno, kind,
+		             vpi_get_str(vpiFullName, cell));
+	    }
       }
 }
 
-void sdf_pathpulse(bool percent, const char*src, const char*dst,
+void sdf_pathpulse(bool percent, struct sdf_path_s ends,
                    struct sdf_delay_s reject, struct sdf_delay_s error,
                    const int sdf_lineno)
 {
@@ -862,14 +967,17 @@ void sdf_pathpulse(bool percent, const char*src, const char*dst,
       for (size_t idx = 0; select_record_target(idx); idx += 1) {
 	    if (sdf_cur_cell == 0) continue;
 	    if (!percent) {
-		  sdf_pathpulse_cell(sdf_cur_cell, false, src, dst, reject,
+		  sdf_pathpulse_cell(sdf_cur_cell, false, ends, reject,
 		                     error, sdf_lineno);
 		  continue;
 	    }
 	    struct sdf_pathpulse_s*cur = calloc(1, sizeof *cur);
 	    cur->cell = sdf_cur_cell;
-	    cur->src = src ? strdup(src) : 0;
-	    cur->dst = dst ? strdup(dst) : 0;
+	    cur->ends = ends;
+	    if (ends.src.name) {
+		  cur->ends.src.name = strdup(ends.src.name);
+		  cur->ends.dst.name = strdup(ends.dst.name);
+	    }
 	    cur->reject = reject;
 	    cur->error = error;
 	    cur->lineno = sdf_lineno;
@@ -884,20 +992,21 @@ static void sdf_apply_pathpulse_percent(void)
       while (pathpulse_percent_head) {
 	    struct sdf_pathpulse_s*cur = pathpulse_percent_head;
 	    pathpulse_percent_head = cur->next;
-	    sdf_pathpulse_cell(cur->cell, true, cur->src, cur->dst, cur->reject,
+	    sdf_pathpulse_cell(cur->cell, true, cur->ends, cur->reject,
 	                       cur->error, cur->lineno);
-	    free(cur->src);
-	    free(cur->dst);
+	    free(cur->ends.src.name);
+	    free(cur->ends.dst.name);
 	    free(cur);
       }
 }
 
-static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edge, const char*src, const char*dst,
+static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, struct sdf_path_port src, struct sdf_path_port dst,
                        const struct sdf_delval_list_s*delval_list,
                        const int sdf_lineno)
 {
       vpiHandle iter, path;
       int match_count = 0;
+      char src_suffix[32], dst_suffix[32];
 
       if (sdf_cur_cell == 0)
 	    return;
@@ -914,24 +1023,17 @@ static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edg
 	    vpiHandle path_in = vpi_handle(vpiExpr,path_t_in);
 	    vpiHandle path_out = vpi_handle(vpiExpr,path_t_out);
 
-	      /* The expressions for the path terms must be signals,
-	         vpiNet or vpiReg. */
-	    assert(vpi_get(vpiType,path_in) == vpiNet);
-	    assert(vpi_get(vpiType,path_out) == vpiNet
-		   || vpi_get(vpiType,path_out) == vpiReg);
-
-	      /* If the src name doesn't match, go on. */
-	    if (strcmp(src,vpi_get_str(vpiName,path_in)) != 0)
+	    if (!path_terminal_matches(src, path_in))
 		  continue;
 	      /* The edge type must match too. But note that if this
 	         IOPATH has no edge, then it matches with all edges of
 	         the modpath object. */
 /* --> Is this correct in the context of the 10, 01, etc. edges? */
-	    if (vpi_edge != vpiNoEdge && vpi_get(vpiEdge,path_t_in) != vpi_edge)
+	    if (src.edge != vpiNoEdge && vpi_get(vpiEdge,path_t_in) != src.edge)
 		  continue;
 
 	      /* If the dst name doesn't match, go on. */
-	    if (strcmp(dst,vpi_get_str(vpiName,path_out)) != 0)
+	    if (!path_terminal_matches(dst, path_out))
 		  continue;
 
             /* A COND names the original source condition, independently of
@@ -943,34 +1045,35 @@ static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, int vpi_edg
             }
 
 	      /* Ah, this must be a match! */
-	    sdf_put_path_delays(path, delval_list);
+	    if (!sdf_put_path_delays(path, delval_list))
+		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s%s -> %s%s in %s is outside "
+		             "the simulation time range; delays unchanged.\n",
+		             sdf_fname, sdf_lineno,
+		             src.name, path_index_suffix(src, src_suffix),
+		             dst.name, path_index_suffix(dst, dst_suffix),
+		             vpi_get_str(vpiFullName, sdf_cur_cell));
 	    match_count += 1;
       }
 
       if (match_count == 0) {
-	    vpi_printf("SDF ERROR: %s:%d: Unable to match %sModPath %s%s -> %s in %s\n",
+	    vpi_printf("SDF ERROR: %s:%d: Unable to match %sModPath %s%s%s -> %s%s in %s\n",
 	               sdf_fname, sdf_lineno,
-	               ifnone ? "CONDELSE " : "", edge_str(vpi_edge), src, dst,
+	               ifnone ? "CONDELSE " : "", edge_str(src.edge),
+	               src.name, path_index_suffix(src, src_suffix),
+	               dst.name, path_index_suffix(dst, dst_suffix),
 	               vpi_get_str(vpiFullName, sdf_cur_cell));
       }
 }
 
-void sdf_cond_iopath_delays(const char*key, bool ifnone, int vpi_edge, const char*src, const char*dst,
+void sdf_cond_iopath_delays(const char*key, bool ifnone, struct sdf_path_port src, struct sdf_path_port dst,
                        const struct sdf_delval_list_s*delval_list,
                        const int sdf_lineno)
 {
       if (!sdf_delval_count_ok(delval_list, "IOPATH", sdf_lineno)) return;
       if (!key && !ifnone && !sdf_increment)
-            sdf_note_iopath(vpi_edge, src, dst, sdf_lineno);
+            sdf_note_iopath(src, dst, sdf_lineno);
       for (size_t idx = 0; select_record_target(idx); idx += 1)
-            sdf_cond_iopath_delays_cell(key, ifnone, vpi_edge, src, dst, delval_list, sdf_lineno);
-}
-
-void sdf_iopath_delays(int vpi_edge, const char*src, const char*dst,
-                       const struct sdf_delval_list_s*delval_list,
-                       const int sdf_lineno)
-{
-      sdf_cond_iopath_delays(0, false, vpi_edge, src, dst, delval_list, sdf_lineno);
+            sdf_cond_iopath_delays_cell(key, ifnone, src, dst, delval_list, sdf_lineno);
 }
 
 static void check_command_line_args(void)
@@ -1627,7 +1730,7 @@ static PLI_INT32 sys_sdf_annotate_calltf(ICARUS_VPI_CONST PLI_BYTE8*name)
       free(wildcard_cells);
       wildcard_cells = NULL;
       wildcard_capacity = wildcard_count = 0;
-      wildcard_instance = false;
+      instance_kind = SDF_NO_INSTANCE;
 
       fclose(sdf_fd);
       sdf_fname = NULL;

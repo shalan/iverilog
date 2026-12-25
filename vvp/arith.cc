@@ -429,24 +429,24 @@ void vvp_arith_mult::recv_vec4(vvp_net_ptr_t ptr, const vvp_vector4_t&bit,
 {
       dispatch_operand_(ptr, bit);
 
-      if (wid_ > 8 * sizeof(int64_t)) {
+      if (wid_ > 8 * sizeof(uint64_t)) {
 	    wide_(ptr);
 	    return ;
       }
 
-      int64_t a;
+      uint64_t a;
       if (! vector4_to_value(op_a_, a, false, true)) {
 	    ptr.ptr()->send_vec4(x_val_, 0);
 	    return;
       }
 
-      int64_t b;
+      uint64_t b;
       if (! vector4_to_value(op_b_, b, false, true)) {
 	    ptr.ptr()->send_vec4(x_val_, 0);
 	    return;
       }
 
-      int64_t val = a * b;
+      uint64_t val = a * b;
       assert(wid_ <= 8*sizeof(val));
 
       vvp_vector4_t vval (wid_);
@@ -488,24 +488,10 @@ void vvp_arith_pow::recv_vec4(vvp_net_ptr_t ptr, const vvp_vector4_t&bit,
 	    return;
       }
 
-	// Is the exponent negative? If so, table 5-6 in IEEE1364-2005
+	// Is the exponent negative? If so, table 11-4 in IEEE1800-2023
 	// defines what value is returned.
       if (signed_flag_ && b2.value(b2.size()-1)) {
-	    int a_val;
-	    double r_val = 0.0;
-	    if (vector2_to_value(a2, a_val, true)) {
-		  if (a_val == 0) {
-			ptr.ptr()->send_vec4(x_val_, 0);
-			return;
-		  }
-		  if (a_val == 1) {
-			r_val = 1.0;
-		  }
-		  if (a_val == -1) {
-			r_val = b2.value(0) ? -1.0 : 1.0;
-		  }
-	    }
-	    ptr.ptr()->send_vec4(vvp_vector4_t(wid_, r_val), 0);
+	    ptr.ptr()->send_vec4(pow_negative_exponent(a2, b2.value(0), wid_), 0);
 	    return;
       }
 

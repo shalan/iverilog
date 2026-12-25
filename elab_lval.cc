@@ -92,6 +92,15 @@ NetAssign_* PExpr::elaborate_lval(Design*des, NetScope*, bool, bool, bool) const
       return 0;
 }
 
+NetAssign_* PEStreamingConcat::elaborate_lval(Design*des, NetScope*,
+					      bool, bool, bool) const
+{
+      cerr << get_fileline() << ": sorry: Streaming concatenation not "
+	   << "supported in l-values." << endl;
+      des->errors += 1;
+      return 0;
+}
+
 /*
  * Concatenation expressions can appear as l-values. Handle them here.
  *
@@ -337,6 +346,16 @@ NetAssign_*PEIdent::elaborate_lval_var_(Design *des, NetScope *scope,
 	    return elaborate_lval_net_class_member_(des, scope, is_force,
 						   is_cassign, class_type,
 						   lv, member_path);
+      }
+
+      if (!member_path.empty() && reg->darray_type() &&
+	  dynamic_cast<const netclass_t*>(reg->darray_type()->element_type())) {
+	    cerr << get_fileline() << ": sorry: Member access through a dynamic array or queue element "
+			     "of class handles is not supported yet. Assign the element to "
+			     "a class variable first." << endl;
+	    des->errors += 1;
+	    delete lv;
+	    return nullptr;
       }
 
 	// Past this point, we should have taken care of the cases
@@ -608,8 +627,9 @@ bool PEIdent::elaborate_lval_net_bit_(Design*des,
 	    } else if (prefix_indices.size()+2 <= reg->packed_dims().size()) {
 		  long loff;
 		  unsigned long lwid;
-		  bool rcl = reg->sb_to_slice(prefix_indices, lsb, loff, lwid);
-		  ivl_assert(*this, rcl);
+		    // Only the slice width is needed here. It is set even
+		    // when the (arbitrary) index is out of range.
+		  reg->sb_to_slice(prefix_indices, lsb, loff, lwid);
 		  if (warn_ob_select) {
 			cerr << get_fileline()
 			     << ": warning: L-value packed array select of "
@@ -650,8 +670,18 @@ bool PEIdent::elaborate_lval_net_bit_(Design*des,
 	    if (mux == 0) {
 		  long loff;
 		  unsigned long lwid;
-		  bool rcl = reg->sb_to_slice(prefix_indices, lsb, loff, lwid);
-		  ivl_assert(*this, rcl);
+		  if (!reg->sb_to_slice(prefix_indices, lsb, loff, lwid)) {
+			  // A write with an out of range index does nothing.
+			if (warn_ob_select) {
+			      cerr << get_fileline() << ": warning: "
+				   << "L-value packed array select of "
+				   << reg->name();
+			      if (reg->unpacked_dimensions() > 0) cerr << "[]";
+			      cerr << " is out of range and is ignored." << endl;
+			}
+			lv->set_part(new NetEConst(verinum(verinum::Vx)), lwid);
+			return true;
+		  }
 
 		  if ((reg->type()==NetNet::UNRESOLVED_WIRE) && !is_force) {
 			ivl_assert(*this, reg->coerced_to_uwire());
@@ -731,11 +761,21 @@ bool PEIdent::elaborate_lval_net_bit_(Design*des,
       } else {
 	      // Constant bit select that does something useful.
 	    long loff = reg->sb_to_idx(prefix_indices,lsb);
+	    bool in_vector = loff >= 0 && loff < (long)reg->vector_width();
+	    bool valid = reg->sb_is_valid(prefix_indices, lsb);
 
-	    if (warn_ob_select && (loff < 0 || loff >= (long)reg->vector_width())) {
+	    if (warn_ob_select && !valid) {
 		  cerr << get_fileline() << ": warning: bit select "
 		       << reg->name() << "[" <<lsb<<"]"
 		       << " is out of range." << endl;
+	    }
+
+	      // An index outside its own packed dimension can still
+	      // land inside the vector, on a bit of a neighbouring
+	      // element. Write nothing, as for an undefined index.
+	    if (in_vector && !valid) {
+		  lv->set_part(new NetEConst(verinum(verinum::Vx)), 1);
+		  return true;
 	    }
 
 	    if ((reg->type()==NetNet::UNRESOLVED_WIRE) && !is_force) {
@@ -776,7 +816,14 @@ bool PEIdent::elaborate_lval_darray_bit_(Design*des,
 
 	// Evaluate the select expression, or use the last element for [$].
       NetExpr*mux;
-      if (index_tail.sel == index_component_t::SEL_BIT_LAST) {
+      if (const netassoc_t*assoc =
+	  dynamic_cast<const netassoc_t*>(lv->sig()->darray_type())) {
+	      // An associative array word: the word is the key.
+	    ivl_assert(*this, index_tail.msb != 0);
+	    mux = elab_assoc_key(des, scope, assoc, index_tail.msb);
+	    if (!mux)
+		  return false;
+      } else if (index_tail.sel == index_component_t::SEL_BIT_LAST) {
 	    mux = new NetELast(lv->sig());
 	    mux->set_line(*this);
       } else {
@@ -1027,7 +1074,7 @@ bool PEIdent::elaborate_lval_net_idx_(Design*des,
 			const netrange_t&rng = packed.back();
 			if (((rng.get_msb() < rng.get_lsb()) &&
 			     use_sel == index_component_t::SEL_IDX_UP) ||
-			    ((rng.get_msb() > rng.get_lsb()) &&
+			    ((rng.get_msb() >= rng.get_lsb()) &&
 			     use_sel == index_component_t::SEL_IDX_DO)) {
 			      offset = -wid + 1;
 			}
@@ -1176,7 +1223,8 @@ NetAssign_* PEIdent::elaborate_lval_net_class_member_(Design*des, NetScope*scope
 	    }
 
 	    property_qualifier_t qual = class_type->get_prop_qual(pidx);
-	    if (qual.test_local() && ! class_type->test_scope_is_method(scope)) {
+	    if (qual.test_local() &&
+		!class_type->get_prop_owner(pidx)->test_scope_is_method(scope)) {
 		  cerr << get_fileline() << ": error: "
 		       << "Local property " << class_type->get_prop_name(pidx)
 		       << " is not accessible (l-value) in this context."
@@ -1236,6 +1284,14 @@ NetAssign_* PEIdent::elaborate_lval_net_class_member_(Design*des, NetScope*scope
 
 	      // Now get the type of the property.
 	    ivl_type_t ptype = class_type->get_prop_type(pidx);
+	    if (dynamic_cast<const netassoc_t*>(ptype)) {
+		  cerr << get_fileline() << ": sorry: "
+		       << "Writing to an associative array class "
+		       << "property that is not static is not supported yet."
+		       << endl;
+		  des->errors++;
+		  return nullptr;
+	    }
 	    NetExpr *canon_index = nullptr;
 	    if (dynamic_cast<const netdarray_t*> (ptype)) {
 		    // Queue or dynamic array property: optional element index.

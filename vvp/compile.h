@@ -245,10 +245,10 @@ extern void compile_latch(char*label, unsigned width,
 			  struct symb_s arg_d,
 			  struct symb_s arg_e);
 
-extern void compile_enum2_type(char*label, long width, bool signed_flag,
-			      std::list<struct enum_name_s>*names);
-extern void compile_enum4_type(char*label, long width, bool signed_flag,
-			      std::list<struct enum_name_s>*names);
+extern void compile_enum2state_type(char*label, long width, bool signed_flag,
+                                    std::list<struct enum_name_s>*names);
+extern void compile_enum4state_type(char*label, long width, bool signed_flag,
+                                    std::list<struct enum_name_s>*names);
 
 struct __vpiModPath;
 extern __vpiModPath* compile_modpath(char*label,
@@ -543,7 +543,7 @@ extern void compile_var_queue(char*label, char*name, unsigned size);
  * nets connected through module ports.
  */
 
-extern void compile_port_info( unsigned index, int vpi_port_type, unsigned width, const char *name, char* buffer );
+extern void compile_port_info( unsigned index, int vpi_port_type, unsigned width, const char *name, char* buffer, bool ascending, int right );
 
 
 /*

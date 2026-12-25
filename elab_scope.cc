@@ -73,7 +73,7 @@ typedef map<perm_string,LexicalScope::param_expr_t*>::const_iterator mparm_it_t;
 
 static void collect_parm_item(Design*des, NetScope*scope, perm_string name,
 			      const LexicalScope::param_expr_t&cur,
-			      bool is_annotatable)
+			      bool is_specparam)
 {
       if (debug_scopes) {
 	    cerr << cur.get_fileline() << ": " << __func__  << ": "
@@ -130,7 +130,7 @@ static void collect_parm_item(Design*des, NetScope*scope, perm_string name,
       // not yet known, don't try to guess here, put the type guess off. Also
       // don't try to elaborate it here, because there may be references to
       // other parameters still being located during scope elaboration.
-      scope->set_parameter(name, is_annotatable, cur, range_list);
+      scope->set_parameter(name, is_specparam, cur, range_list);
 }
 
 static void collect_scope_parameters(Design*des, NetScope*scope,
@@ -220,7 +220,12 @@ static void elaborate_scope_enumeration(Design*des, NetScope*scope,
 	    if (cur->parm) {
 		    // There is an explicit value. elaborate/evaluate
 		    // the value and assign it to the enumeration name.
-		  NetExpr*val = elab_and_eval(des, scope, cur->parm, -1);
+		  const PENumber* literal = dynamic_cast<PENumber*>(cur->parm);
+		    // A bare unbased unsized literal fills the enum's base width.
+		    // Leave other values self-determined for the enum diagnostics below.
+		  const int context_width = literal && literal->value().is_single()
+		                          ? raw_width : -1;
+		  NetExpr*val = elab_and_eval(des, scope, cur->parm, context_width);
 		  const NetEConst*val_const = dynamic_cast<NetEConst*> (val);
 		  if (val_const == 0) {
 			cerr << use_enum->get_fileline()
@@ -244,9 +249,9 @@ static void elaborate_scope_enumeration(Design*des, NetScope*scope,
 		  }
 		    // If this is a literal constant and it has a defined
 		    // width then the width must match the enumeration width.
-		  if (const PENumber *tmp = dynamic_cast<PENumber*>(cur->parm)) {
-			if (tmp->value().has_len() &&
-			    (tmp->value().len() != enum_width)) {
+		  if (literal) {
+			if (literal->value().has_len() &&
+			    (literal->value().len() != enum_width)) {
 			      cerr << use_enum->get_fileline()
 			           << ": error: Enumeration name " << cur->name
 			           << " has an incorrectly sized constant."
@@ -1231,6 +1236,7 @@ bool Module::elaborate_scope(Design*des, NetScope*scope,
       elaborate_scope_events_(des, scope, events);
 
       scope->is_cell(is_cell);
+      scope->has_hierarchical_name(has_hierarchical_name);
 
       return des->errors == 0;
 }

@@ -38,6 +38,7 @@ class NetScope;
 class PPackage;
 class netsarray_t;
 struct symbol_search_results;
+class netassoc_t;
 class netclass_t;
 
 /*
@@ -350,6 +351,69 @@ class PEConcat : public PExpr {
 };
 
 /*
+ * A SystemVerilog streaming concatenation, `{>>{a, b}}` or
+ * `{<<slice{a, b}}` (IEEE1800-2017: 11.4.14). The operands are packed
+ * left to right into a stream of bits. The << operator then cuts the
+ * stream into slices, starting with the right-most bit, and reverses the
+ * order of the slices. The slice size is a constant expression or a type
+ * and defaults to 1.
+ */
+class PEStreamingConcat : public PExpr {
+
+    public:
+      PEStreamingConcat(bool reverse, PExpr*slice, const std::list<PExpr*>&p);
+      ~PEStreamingConcat() override = default;
+
+      void dump(std::ostream&) const override;
+
+      bool has_aa_term(Design*des, NetScope*scope) const override;
+
+      unsigned test_width(Design*des, NetScope*scope,
+			  width_mode_t&mode) override;
+
+      NetExpr*elaborate_expr(Design*des, NetScope*scope,
+			     ivl_type_t type, unsigned flags) const override;
+      NetExpr*elaborate_expr(Design*des, NetScope*scope,
+			     unsigned expr_wid, unsigned flags) const override;
+
+	// A streaming concatenation is not an operand like any other. It
+	// can only be the source of an assignment, the operand of a cast
+	// or an operand of another streaming concatenation, and these
+	// methods elaborate it for those places.
+
+	// The stream as the source of an assignment to a packed target that
+	// is lv_width bits wide.
+      NetExpr*elaborate_rval(Design*des, NetScope*scope,
+			     unsigned lv_width, unsigned flags) const;
+	// The stream as the operand of a cast to the given type.
+      NetExpr*elaborate_cast(Design*des, NetScope*scope,
+			     ivl_type_t type, unsigned flags) const;
+
+	// Unpacking a stream into the target of an assignment is not
+	// supported yet. These report that.
+      NetNet*elaborate_lnet(Design*des, NetScope*scope,
+			    bool var_allowed_in_sv) const override;
+      NetAssign_*elaborate_lval(Design*des, NetScope*scope,
+				bool is_cassign, bool is_force,
+				bool is_init = false) const override;
+
+    private:
+	// The stream itself, as wide as its operands together.
+      NetExpr*elaborate_stream_(Design*des, NetScope*scope,
+				unsigned flags) const;
+      NetExpr*elaborate_operand_(Design*des, NetScope*scope,
+				 PExpr*parm, unsigned flags) const;
+      bool elaborate_slice_size_(Design*des, NetScope*scope,
+				 unsigned long&size) const;
+      bool reverse_slices_(Design*des, std::vector<NetExpr*>&items,
+			   unsigned long width, unsigned long size) const;
+
+      bool reverse_;
+      std::unique_ptr<PExpr> slice_;
+      std::vector<PExpr*>parms_;
+};
+
+/*
  * Event expressions are expressions that can be combined with the
  * event "or" operator. These include "posedge foo" and similar, and
  * also include named events. "edge" events are associated with an
@@ -429,7 +493,8 @@ class PEIdent : public PExpr {
 	// accessed through a virtual interface. If it is, elaborate
 	// the handle and get the member (nil if there are errors).
       bool elaborate_vif_member(Design*des, NetScope*scope,
-				NetExpr*&handle, NetNet*&member) const;
+				NetExpr*&handle, NetNet*&member,
+				NetEvent**event =nullptr) const;
 	// Elaborate the select of a member that is written through a
 	// virtual interface: the offset (nil for the whole member) and
 	// the width of the part. Return false if there are errors.
@@ -585,11 +650,16 @@ class PEIdent : public PExpr {
 				    ivl_type_t par_type,
 				    unsigned expr_wid,
                                     unsigned flags) const;
+      NetExpr*elaborate_expr_param_member_(Design*des,
+					   NetScope*scope,
+					   const symbol_search_results&sr,
+					   bool need_const) const;
       NetExpr*elaborate_expr_param_bit_(Design*des,
 					NetScope*scope,
 					const NetExpr*par,
 					const NetScope*found_in,
 					ivl_type_t par_type,
+					const name_component_t&name_tail,
                                         bool need_const) const;
       NetExpr*elaborate_expr_param_part_(Design*des,
 					 NetScope*scope,
@@ -616,8 +686,8 @@ class PEIdent : public PExpr {
 					   const NetEConst*par_ex,
 					   const NetScope*found_in,
 					   const netsarray_t*par_arr,
-					   bool need_const,
-					   perm_string name) const;
+					   const name_component_t&name_tail,
+					   bool need_const) const;
       NetExpr*elaborate_expr_net(Design*des,
 				 NetScope*scope,
 				 NetNet*net,
@@ -655,6 +725,10 @@ class PEIdent : public PExpr {
 					   const symbol_search_results &sr,
 					   unsigned expr_wid,
 					   unsigned flags) const;
+      NetExpr *elaborate_vif_handle_path_(Design*des, NetScope*scope,
+					  const symbol_search_results &sr,
+					  unsigned expr_wid,
+					  unsigned flags) const;
 
       NetExpr *elaborate_expr_vif_member_(Design*des, NetScope*scope,
 					  unsigned expr_wid, unsigned flags,
@@ -777,6 +851,27 @@ class PEQueueDimension : public PExpr {
 			     ivl_type_t type, unsigned flags) const override;
       NetExpr*elaborate_expr(Design*des, NetScope*scope,
 			     unsigned expr_wid, unsigned flags) const override;
+};
+
+// The index type of an associative array dimension: [data_type] or the
+// wildcard [*] (a nil key type).
+class PEAssocDimension : public PExpr {
+    public:
+      explicit PEAssocDimension(PExpr*key_type);
+      ~PEAssocDimension() override;
+
+      const PExpr*key_type() const { return key_type_; }
+
+      void dump(std::ostream&) const override;
+      unsigned test_width(Design*des, NetScope*scope,
+			  width_mode_t&mode) override;
+      NetExpr*elaborate_expr(Design*des, NetScope*scope,
+			     ivl_type_t type, unsigned flags) const override;
+      NetExpr*elaborate_expr(Design*des, NetScope*scope,
+			     unsigned expr_wid, unsigned flags) const override;
+
+    private:
+      PExpr*key_type_;
 };
 
 class PENumber : public PExpr {
@@ -1111,6 +1206,15 @@ class PECallFunction : public PExpr {
       PExpr* chain_prefix_ = nullptr;
       PExpr* with_expr_ = nullptr;
 
+	// Reuse the iterator scope during sizing and elaboration of this call.
+      mutable NetNet* fixed_item_ = nullptr;
+      mutable NetNet* fixed_index_ = nullptr;
+      void prepare_fixed_iterator_(NetScope*scope, ivl_type_t element) const;
+
+      NetNet* queue_item_ = nullptr;
+      NetNet* queue_index_ = nullptr;
+      unsigned test_width_reduction_(Design*des, NetScope*scope, ivl_type_t element);
+
         // For system functions.
       bool is_overridden_;
 
@@ -1125,6 +1229,10 @@ class PECallFunction : public PExpr {
       NetExpr* elaborate_expr_method_(Design*des, NetScope*scope,
 				      symbol_search_results&search_results)
 				      const;
+      NetExpr* elaborate_assoc_method_(Design*des, NetScope*scope,
+				       const netassoc_t*assoc,
+				       NetExpr*sub_expr,
+				       perm_string method_name) const;
       NetExpr* elaborate_expr_method_par_(Design*des, NetScope*scope,
 					  const symbol_search_results&search_results)
 					  const;
@@ -1140,6 +1248,10 @@ class PECallFunction : public PExpr {
       unsigned test_width_method_(Design*des, NetScope*scope,
 				  const symbol_search_results&search_results,
 				  width_mode_t&mode);
+      unsigned test_width_string_method_(perm_string method_name);
+      NetExpr* elaborate_string_method_(Design*des, NetScope*scope,
+					NetExpr*sub_expr,
+					perm_string method_name) const;
 
       NetExpr*elaborate_base_(Design*des, NetScope*scope, NetScope*dscope,
 			      unsigned flags) const;

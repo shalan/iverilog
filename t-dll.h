@@ -213,6 +213,10 @@ extern struct dll_target dll_target_obj;
  */
 
 struct ivl_delaypath_s {
+      ivl_signal_t selected_source;
+      ivl_signal_t scalar_source;
+      bool dst_selected;
+      int src_index, dst_index;
       std::string sdf_condition;
       std::string sdf_condition_text;
       ivl_scope_t scope;
@@ -363,6 +367,7 @@ struct ivl_expr_s {
 		  ivl_signal_t sig;
 		  int prop_idx;
 		  ivl_expr_t index;
+		  ivl_expr_t base; // The object, if sig is nil
 	    } property_;
       } u_;
 };
@@ -654,6 +659,7 @@ struct ivl_parameter_s {
       long          lsb;
       bool  signed_flag;
       bool        local;
+      bool is_specparam;
       bool      is_type;
       perm_string file;
       unsigned lineno;
@@ -735,6 +741,7 @@ struct ivl_scope_s {
       unsigned func_width;
 
       unsigned is_cell;
+      bool has_hierarchical_name;
 
       // Ports of Module scope (just introspection data for VPI) - actual connections
       // are nets defined in u_.net (may be > 1 per module port)

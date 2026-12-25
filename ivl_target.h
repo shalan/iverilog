@@ -474,7 +474,8 @@ typedef enum ivl_sfunc_as_task_e {
 /* Retained local scalar timing-event qualifier. NONE has no condition signal.
  * CASE_EQ/CASE_NE preserve ===/!==; LOGIC_EQ/LOGIC_NE preserve ==/!=.
  * SETUP, HOLD, RECOVERY and REMOVAL use BARE and CASE_EQ.
- * WIDTH and PERIOD use all forms. */
+ * WIDTH and PERIOD use all these forms. NEVER is a constant timestamp or
+ * timecheck condition that is not 1; it has no signal either. */
 typedef enum ivl_tchk_cond_e {
       IVL_TCHK_COND_NONE = 0,
       IVL_TCHK_COND_BARE = 1,
@@ -486,7 +487,8 @@ typedef enum ivl_tchk_cond_e {
       IVL_TCHK_COND_LOGIC_NE0 = 7,
       IVL_TCHK_COND_LOGIC_NE1 = 8,
       IVL_TCHK_COND_CASE_NE0 = 9,
-      IVL_TCHK_COND_CASE_NE1 = 10
+      IVL_TCHK_COND_CASE_NE1 = 10,
+      IVL_TCHK_COND_NEVER = 11
 } ivl_tchk_cond_t;
 
 /* The timing checks that an ivl_skew_t can be. */
@@ -597,6 +599,13 @@ extern ivl_island_t ivl_branch_island(ivl_branch_t obj);
  *    These functions return true if the source is edge sensitive.
  */
 extern ivl_scope_t ivl_path_scope(ivl_delaypath_t obj);
+/* Declared input port of a path from a whole scalar signal, or null. */
+extern ivl_signal_t ivl_path_scalar_source(ivl_delaypath_t path);
+/* For a selected source, return its declared port and write its HDL index.
+ * For a whole source return null. The source nexus may alias several ports. */
+extern ivl_signal_t ivl_path_source_bit(ivl_delaypath_t path, int*declared_index);
+/* A selected destination returns 1 and writes its declared HDL index. */
+extern int ivl_path_destination_index(ivl_delaypath_t path, int*declared_index);
 extern ivl_nexus_t ivl_path_source(ivl_delaypath_t obj);
 extern uint64_t ivl_path_delay(ivl_delaypath_t obj, ivl_path_edge_t pt);
 extern const char* ivl_path_condition_key(ivl_delaypath_t obj);
@@ -931,6 +940,13 @@ extern unsigned ivl_event_lineno(ivl_event_t net);
  * returns the canonical expression for accessing the element of the
  * property.
  *
+ * In a nested path such as "foo.bar.property", the object is not a
+ * signal: ivl_expr_signal returns nil and ivl_expr_oper2() returns the
+ * expression that gives the object ("foo.bar"), and its
+ * ivl_expr_net_type is the class type. Otherwise ivl_expr_oper2()
+ * returns nil. The compiler makes these only for the handle of a
+ * virtual interface member access.
+ *
  * - IVL_EX_NEW
  * This expression takes one or two operands. The first operand,
  * returned by ivl_expr_oper1() is the number of elements to create
@@ -1014,7 +1030,7 @@ extern ivl_nature_t ivl_expr_nature(ivl_expr_t net);
 extern char        ivl_expr_opcode(ivl_expr_t net);
   /* IVL_EX_BINARY  IVL_EX_UNARY, IVL_EX_MEMORY IVL_EX_NEW IVL_EX_TERNARY */
 extern ivl_expr_t  ivl_expr_oper1(ivl_expr_t net);
-  /* IVL_EX_BINARY IVL_EX_NEW IVL_EX_TERNARY */
+  /* IVL_EX_BINARY IVL_EX_NEW IVL_EX_PROPERTY IVL_EX_TERNARY */
 extern ivl_expr_t  ivl_expr_oper2(ivl_expr_t net);
   /* IVL_EX_TERNARY */
 extern ivl_expr_t  ivl_expr_oper3(ivl_expr_t net);
@@ -1592,9 +1608,9 @@ extern const char*ivl_lpm_string(ivl_lpm_t net);
  *    as zero. Otherwise, evaluate the expression to get the offset.
  *
  * ivl_lval_idx
- *    If the l-value is a memory, this method returns an
- *    ivl_expr_t that represents the index expression.  Otherwise, it
- *    returns 0.
+ *    If the l-value is a memory or an arrayed class property, this
+ *    method returns an ivl_expr_t that represents the index
+ *    expression.  Otherwise, it returns 0.
  *
  * ivl_lval_property_idx
  *    If the l-value is a class object, this is the name of a property
@@ -1624,6 +1640,8 @@ extern const char*ivl_lpm_string(ivl_lpm_t net);
  * If the l-value is a class property, then the ivl_lval_idx function
  * will return an expression if the property is in fact arrayed. The
  * expression is the canonical index for elements in the property.
+ * This is also true when the property is selected from a nested
+ * l-value (ivl_lval_nest).
  */
 
 extern unsigned    ivl_lval_width(ivl_lval_t net);
@@ -1772,6 +1790,9 @@ extern ivl_signal_t ivl_nexus_ptr_sig(ivl_nexus_ptr_t net);
  *    Return whether parameter was local (localparam, implicit genvar etc)
  *    or not.
  *
+ * ivl_parameter_is_specparam
+ *    Return whether the source declaration was a specparam.
+ *
  * ivl_parameter_is_type
  *    Return whether the parameter is a type parameter or not.
  *
@@ -1787,6 +1808,7 @@ extern int         ivl_parameter_lsb(ivl_parameter_t net);
 extern unsigned    ivl_parameter_width(ivl_parameter_t net);
 extern int         ivl_parameter_signed(ivl_parameter_t net);
 extern int         ivl_parameter_local(ivl_parameter_t net);
+extern int         ivl_parameter_is_specparam(ivl_parameter_t net);
 extern int         ivl_parameter_is_type(ivl_parameter_t net);
 extern const char* ivl_parameter_file(ivl_parameter_t net);
 extern unsigned    ivl_parameter_lineno(ivl_parameter_t net);
@@ -1912,6 +1934,11 @@ extern ivl_scope_t  ivl_period_scope(ivl_period_t check);
  *    virtual declaration that the method implements. That is the scope
  *    itself if the method is the first virtual declaration. Otherwise
  *    this is nil.
+ *
+ * ivl_scope_has_hierarchical_name
+ *    Did the source module contain a dotted identifier? A reference
+ *    may resolve differently in different instances. This syntactic
+ *    test does not distinguish a local member from an upward reference.
  *
  * ivl_scope_is_cell
  *    Is the module defined to be a cell?
@@ -2141,6 +2168,9 @@ extern ivl_signal_t ivl_recrem_data(ivl_recrem_t check);
 extern ivl_signal_t ivl_recrem_data_condition(ivl_recrem_t check);
 extern ivl_tchk_cond_t ivl_recrem_data_condition_kind(ivl_recrem_t check);
 extern int ivl_recrem_data_edge(ivl_recrem_t check);
+/* Named outputs owned by a signed combined check. */
+extern ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check);
+extern ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check);
 extern const char*ivl_recrem_file(ivl_recrem_t check);
 extern unsigned ivl_recrem_lineno(ivl_recrem_t check);
 extern ivl_signal_t ivl_recrem_notifier(ivl_recrem_t check);
@@ -2151,8 +2181,6 @@ extern ivl_tchk_cond_t ivl_recrem_reference_condition_kind(ivl_recrem_t check);
 extern int ivl_recrem_reference_edge(ivl_recrem_t check);
 extern double ivl_recrem_removal_limit(ivl_recrem_t check);
 extern ivl_scope_t ivl_recrem_scope(ivl_recrem_t check);
-extern ivl_signal_t ivl_recrem_delayed_data(ivl_recrem_t check);
-extern ivl_signal_t ivl_recrem_delayed_reference(ivl_recrem_t check);
 extern ivl_signal_t ivl_recrem_timecheck_condition(ivl_recrem_t check);
 extern ivl_tchk_cond_t ivl_recrem_timecheck_condition_kind(ivl_recrem_t check);
 extern ivl_signal_t ivl_recrem_timestamp_condition(ivl_recrem_t check);
@@ -2161,6 +2189,7 @@ extern ivl_tchk_cond_t ivl_recrem_timestamp_condition_kind(ivl_recrem_t check);
 extern unsigned     ivl_scope_events(ivl_scope_t net);
 extern ivl_event_t  ivl_scope_event(ivl_scope_t net, unsigned idx);
 extern const char* ivl_scope_file(ivl_scope_t net);
+extern unsigned ivl_scope_has_hierarchical_name(ivl_scope_t net);
 extern unsigned ivl_scope_is_auto(ivl_scope_t net);
 extern ivl_scope_t ivl_scope_virtual_root(ivl_scope_t net);
 extern unsigned ivl_scope_is_cell(ivl_scope_t net);
@@ -2179,6 +2208,9 @@ extern ivl_period_t ivl_scope_period(ivl_scope_t net, unsigned idx);
 
 extern unsigned ivl_scope_mod_module_ports(ivl_scope_t net);
 extern const char *ivl_scope_mod_module_port_name(ivl_scope_t net, unsigned idx );
+/* Packed range of a simple module port. A port expression is numbered
+ * from its width minus one down to zero. */
+extern void ivl_scope_mod_module_port_range(ivl_scope_t net, unsigned idx, long*left, long*right);
 extern ivl_signal_port_t ivl_scope_mod_module_port_type(ivl_scope_t net, unsigned idx );
 extern unsigned ivl_scope_mod_module_port_width(ivl_scope_t net, unsigned idx );
 extern ivl_net_logic_t ivl_scope_mod_module_port_buffer(ivl_scope_t net, unsigned idx );
@@ -2750,6 +2782,19 @@ extern ivl_scope_t ivl_type_virtual(ivl_type_t net, unsigned idx);
 /* Maximum element count for a queue type (0 = unbounded). Only valid
  * when ivl_type_base(net) == IVL_VT_QUEUE. */
 extern unsigned ivl_type_queue_max(ivl_type_t net);
+
+/* An associative array has ivl_type_base() == IVL_VT_DARRAY, and
+ * ivl_type_assoc_kind() tells it from a dynamic array: the index is a
+ * string, an integral type (ivl_type_assoc_key() gives its width and
+ * sign) or the wildcard [*]. Not an associative array: IVL_ASSOC_NONE. */
+typedef enum ivl_assoc_kind_e {
+      IVL_ASSOC_NONE = 0,
+      IVL_ASSOC_STRING = 1,
+      IVL_ASSOC_INTEGRAL = 2,
+      IVL_ASSOC_WILDCARD = 3
+} ivl_assoc_kind_t;
+extern ivl_assoc_kind_t ivl_type_assoc_kind(ivl_type_t net);
+extern ivl_type_t ivl_type_assoc_key(ivl_type_t net);
 
 /* WIDTH CHECKS
  * These accessors describe scalar $width checks.

@@ -21,6 +21,7 @@
 
 # include  <cstdlib>
 # include  <climits>
+# include  "netdarray.h"
 # include  "netlist.h"
 # include  "netclass.h"
 # include  "netparray.h"
@@ -524,6 +525,15 @@ void indices_to_expressions(Design*des, NetScope*scope,
 		       << endl;
 		  des->errors += 1;
 		  flags.invalid = true;
+	    } else if (is_whole_unpacked_array_expr(word_index)) {
+		  cerr << cur->msb->get_fileline() << ": error: "
+		       << "An array index cannot be an unpacked array."
+		       << endl;
+		  cerr << cur->msb->get_fileline() << ":      : "
+		       << "use an element of the array as the index."
+		       << endl;
+		  des->errors += 1;
+		  flags.invalid = true;
 	    }
 
 	      // Track if we detect any non-constant expressions
@@ -862,9 +872,68 @@ NetExpr* condition_reduce(NetExpr*expr)
       return cmp;
 }
 
+/*
+ * True for an expression that denotes a whole unpacked array, including a
+ * class property whose type is a queue, dynamic array or fixed-size array.
+ */
+bool is_whole_unpacked_array_expr(const NetExpr*expr)
+{
+      if (expr == 0)
+	    return false;
+
+      if (const NetEProperty*prop = dynamic_cast<const NetEProperty*>(expr)) {
+	    if (prop->get_index() != 0)
+		  return false;
+	    const NetNet*sig = prop->get_sig();
+	    if (sig == 0)
+		  return false;
+	    const netclass_t*ctype =
+		  dynamic_cast<const netclass_t*>(sig->net_type());
+	    if (ctype == 0)
+		  return false;
+	    ivl_type_t ptype = ctype->get_prop_type(prop->property_idx());
+	    if (ptype == 0)
+		  return false;
+	    if (dynamic_cast<const netsarray_t*>(ptype))
+		  return true;
+	    ivl_variable_type_t base = ptype->base_type();
+	    return base == IVL_VT_QUEUE || base == IVL_VT_DARRAY;
+      }
+
+      if (const NetESignal*esig = dynamic_cast<const NetESignal*>(expr)) {
+	    if (esig->word_index() == 0 && esig->sig()->array_type())
+		  return true;
+      }
+
+      ivl_type_t ntype = expr->net_type();
+      if (ntype == 0)
+	    return false;
+      return dynamic_cast<const netdarray_t*>(ntype) != 0;
+}
+
+/*
+ * A condition needs a scalar value. A whole unpacked array has none, so
+ * report it here instead of letting the target read it as a vector.
+ */
+NetExpr*condition_reduce(Design*des, NetExpr*expr)
+{
+      if (is_whole_unpacked_array_expr(expr)) {
+	    cerr << expr->get_fileline() << ": error: a whole unpacked array "
+		    "cannot be used as a condition." << endl;
+	    cerr << expr->get_fileline() << ":      : use .size() or a "
+		    "reduction method to get a scalar value." << endl;
+	    des->errors += 1;
+	    delete expr;
+	    verinum vres (verinum::V0, 1, true);
+	    return new NetEConst(vres);
+      }
+      return condition_reduce(expr);
+}
+
 NetExpr* elab_and_eval(Design*des, NetScope*scope, PExpr*pe,
 		       int context_width, bool need_const, bool annotatable,
-		       ivl_variable_type_t cast_type, bool force_unsigned)
+		       ivl_variable_type_t cast_type, bool force_unsigned,
+		       bool stream_rval, bool widen_context_only)
 {
       PExpr::width_mode_t mode = PExpr::SIZED;
       if ((context_width == -2) && !gn_strict_expr_width_flag)
@@ -882,6 +951,12 @@ NetExpr* elab_and_eval(Design*des, NetScope*scope, PExpr*pe,
         // Get the final expression width. If the expression is unsized,
         // this may be different from the value returned by test_width().
       unsigned expr_width = pe->expr_width();
+
+        // Input port elaboration reports truncation after synthesis.
+      if (widen_context_only &&
+          (pe->expr_type() == IVL_VT_REAL || context_width <= 0 ||
+           expr_width >= static_cast<unsigned>(context_width)))
+            context_width = -1;
 
         // If context_width is positive, this is the RHS of an assignment,
         // so the LHS width must also be included in the width calculation.
@@ -941,7 +1016,15 @@ NetExpr* elab_and_eval(Design*des, NetScope*scope, PExpr*pe,
 		 << "Calculated width is " << expr_width << "." << endl;
       }
 
-      NetExpr*tmp = pe->elaborate_expr(des, scope, expr_width, flags);
+	// A streaming concatenation that is the source of an assignment is
+	// fitted to the target in its own way, so it has to know the width
+	// of the target and not only the width to elaborate to.
+      NetExpr*tmp;
+      const PEStreamingConcat*stream = dynamic_cast<PEStreamingConcat*>(pe);
+      if (stream && stream_rval && context_width > 0)
+	    tmp = stream->elaborate_rval(des, scope, context_width, flags);
+      else
+	    tmp = pe->elaborate_expr(des, scope, expr_width, flags);
       if (tmp == 0) return 0;
 
       if ((cast_type != IVL_VT_NO_TYPE) && (cast_type != tmp->expr_type())) {
@@ -984,6 +1067,68 @@ NetExpr* elab_and_eval(Design*des, NetScope*scope, PExpr*pe,
       if (NetEConst*ce = dynamic_cast<NetEConst*>(tmp)) {
             if ((mode >= PExpr::LOSSLESS) && (context_width < 0))
                   ce->trim();
+      }
+
+      return tmp;
+}
+
+NetExpr* elab_assoc_key(Design*des, NetScope*scope,
+			const netassoc_t*assoc, PExpr*key)
+{
+      if (dynamic_cast<PEAssocDimension*>(key)) {
+	    cerr << key->get_fileline() << ": error: "
+		 << "An associative array index type is not an index." << endl;
+	    des->errors += 1;
+	    return nullptr;
+      }
+
+      if (assoc->string_key()) {
+	      // Elaborate the key as the r-value of an assignment to a
+	      // string, so that any string expression can be a key.
+	    NetExpr*tmp = elaborate_rval_expr(des, scope, assoc->key_type(), key);
+	      // A string literal is a vector constant.
+	    const NetEConst*ctmp = dynamic_cast<const NetEConst*>(tmp);
+	    if (ctmp && tmp->expr_type() != IVL_VT_STRING &&
+		ctmp->value().is_string()) {
+		  NetECString*stmp = new NetECString(ctmp->value().as_string());
+		  stmp->set_line(*tmp);
+		  delete tmp;
+		  tmp = stmp;
+	    }
+	    if (tmp && tmp->expr_type() != IVL_VT_STRING) {
+		  cerr << key->get_fileline() << ": error: "
+		       << "The index of an associative array with a string "
+		       << "index type must be a string." << endl;
+		  des->errors += 1;
+		  delete tmp;
+		  return nullptr;
+	    }
+	    return tmp;
+      }
+
+      NetExpr*tmp;
+      if (assoc->wildcard())
+	    tmp = elab_and_eval(des, scope, key, -1, false);
+      else
+	    tmp = elab_and_eval(des, scope, key,
+				assoc->key_type()->packed_width(), false);
+      if (tmp == nullptr)
+	    return nullptr;
+
+      if (tmp->expr_type() != IVL_VT_BOOL && tmp->expr_type() != IVL_VT_LOGIC) {
+	    cerr << key->get_fileline() << ": error: "
+		 << "The index of an associative array with an integral "
+		 << "index type must be integral." << endl;
+	    des->errors += 1;
+	    delete tmp;
+	    return nullptr;
+      }
+
+      if (!assoc->wildcard()) {
+	    ivl_type_t ktype = assoc->key_type();
+	    unsigned kwid = ktype->packed_width();
+	    if (tmp->expr_width() != kwid)
+		  tmp = cast_to_width(tmp, kwid, ktype->get_signed(), *key);
       }
 
       return tmp;
@@ -1052,8 +1197,13 @@ NetExpr* elab_and_eval(Design*des, NetScope*scope, PExpr*pe,
 	    switch (cast_type) {
 		case IVL_VT_DARRAY:
 		case IVL_VT_QUEUE:
-		  if ((expr_type == IVL_VT_DARRAY) || (expr_type == IVL_VT_QUEUE))
-			return tmp;
+		  if ((expr_type == IVL_VT_DARRAY) || (expr_type == IVL_VT_QUEUE)) {
+			  // Unknown types are resolved by the caller; a known
+			  // element type mismatch is an error, like a direct copy.
+			if (tmp->net_type() == 0)
+			      return tmp;
+			break;
+		  }
 
 		  // This is needed to handle the special case of `'{}` which
 		  // gets elaborated to NetENull.
@@ -1145,6 +1295,11 @@ bool evaluate_range(Design*des, NetScope*scope, const LineInfo*li,
       } else if (dynamic_cast<PEQueueDimension*>(range.first)) {
             cerr << li->get_fileline() << ": error: "
                     "A queue dimension is not allowed here." << endl;
+            dimension_ok = false;
+            des->errors += 1;
+      } else if (dynamic_cast<PEAssocDimension*>(range.first)) {
+            cerr << li->get_fileline() << ": error: "
+                    "An associative array dimension is not allowed here." << endl;
             dimension_ok = false;
             des->errors += 1;
       } else {
@@ -2076,13 +2231,25 @@ bool is_vif_member_path(const symbol_search_results&search_results)
       if (!search_results.net || search_results.path_tail.empty())
 	    return false;
       ivl_type_t type = search_results.type;
-      if (const netclass_t*class_type = dynamic_cast<const netclass_t*>(type)) {
-	    if (search_results.path_tail.size() < 2)
+	// Follow the class properties to the handle (cfg.vif.data). The
+	// last component is the member.
+      const pform_name_t&tail = search_results.path_tail;
+      auto cur = tail.begin();
+      while (const netclass_t*class_type = dynamic_cast<const netclass_t*>(type)) {
+	    if (std::next(cur) == tail.end())
 		  return false;
-	    int pidx = class_type->property_idx_from_name(search_results.path_tail.front().name);
+	    int pidx = class_type->property_idx_from_name(cur->name);
 	    if (pidx < 0)
 		  return false;
 	    type = class_type->get_prop_type(pidx);
+	      // An element of an array of handles.
+	    if (const netuarray_t*array_type = dynamic_cast<const netuarray_t*>(type)) {
+		  if (dynamic_cast<const netvirtual_interface_t*>(array_type->element_type()))
+			type = array_type->element_type();
+	    }
+	    if (dynamic_cast<const netclass_t*>(type) && !cur->index.empty())
+		  return false;
+	    ++cur;
       }
       return dynamic_cast<const netvirtual_interface_t*>(type) != nullptr;
 }
