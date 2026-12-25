@@ -180,8 +180,17 @@ static void draw_vector_paths(const char*label, const char*driver, ivl_signal_t 
       }
       unsigned width = ivl_signal_width(sig);
       if (selected != ivl_signal_npath(sig)) {
-            fprintf(stderr, "sorry: whole-vector and selected paths on the same destination require a common event policy.\n");
-            ++vvp_errors;
+              /* One device cannot serve both kinds of path. Give up the bit
+                 selects, as for every selected path before they were
+                 supported, rather than the design. */
+            ivl_scope_t scope = ivl_signal_scope(sig);
+            fprintf(stderr, "%s:%u: warning: %s in module %s has module paths to"
+                            " the whole vector and to single bits. The bit"
+                            " selects are ignored: all of these paths apply to"
+                            " the whole vector.\n",
+                    ivl_scope_def_file(scope), ivl_scope_def_lineno(scope),
+                    ivl_signal_basename(sig), ivl_scope_tname(scope));
+            draw_modpath_record(label, driver, sig, -1);
             return;
       }
       char lane[128], previous[128], joined[128];
