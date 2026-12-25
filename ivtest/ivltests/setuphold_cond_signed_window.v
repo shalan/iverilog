@@ -24,12 +24,12 @@ module tb;
     $sdf_annotate("ivltests/setuphold_cond_signed_window.sdf", tb);
     #1; c=0; d=0; en=1;
     #99 d=1; #1;
-    // A named terminal already has D=1 pending at 105 ps. Changing HOLD
-    // here would move that delivery, so the previous pair must survive.
+    // A named terminal already has D=1 pending at 105 ps. The new limits do
+    // not move that delivery, but they apply to the event.
     $sdf_annotate("ivltests/setuphold_cond_signed_pending.sdf", held);
-    $shc_watch("tb.recovered","setuphold","C","posedge","D","posedge",3,3,0,0,"n",1'b0,1,102);
+    $shc_watch("tb.recovered","setuphold","C","posedge","D","posedge",3,3,-4,0,"n",1'b0,1,102);
     $shc_watch("tb.restored","setuphold","C","posedge","D","posedge",25,25,-6,0,"n",1'b0,1,110);
-    $shc_watch("tb.held","setuphold","C","posedge","D","posedge",20,20,-4,0,"n",1'b0,1,110);
+    $shc_watch("tb.held","setuphold","C","posedge","D","posedge",3,3,-4,0,"n",1'b0,1,105);
     $shc_start;
     #1 c=1; #1;
     if ({qa,qb,qh} !== 3'b100) begin

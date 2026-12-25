@@ -1,0 +1,5 @@
+{
+    "type": "normal",
+    "source": "tchk_shifted_terminals.v",
+    "iverilog-args": [ "-gspecify" ]
+}

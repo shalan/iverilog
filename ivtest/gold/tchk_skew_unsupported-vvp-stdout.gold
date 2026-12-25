@@ -1,0 +1,2 @@
+Timing violation: $skew at 20 (module units), interval=10 limit=5, ivltests/tchk_skew_unsupported.v:14, scope=tb.u
+PASSED

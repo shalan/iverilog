@@ -6,6 +6,6 @@
         "-gspecify",
         "-s",
         "tb",
-        "-DSELECTED_REFERENCE"
+        "-DVECTOR_REFERENCE"
     ]
 }

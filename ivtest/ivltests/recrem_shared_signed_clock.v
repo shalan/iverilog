@@ -105,7 +105,7 @@ module tb;
                  391,391,-47,0,"na",1'b0,1,4000);
       $rrc_start;
 `ifdef STARTUP_RR
-      // A refused replacement at 1 ps must leave each initial delivery intact.
+      // Replacements at 1 ps must leave each initial delivery intact.
       #249;
       if (p.initial_clock_low!==2 || n.initial_clock_low!==0 ||
           p.initial_reset!==0 || n.initial_reset!==48 ||

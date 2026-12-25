@@ -53,7 +53,12 @@ module tb;
     // clk2 first: late for $skew against the old clk1; the timer $timeskew
     // gets no clk2 after this clk1; $fullskew is satisfied in this order.
     #40 clk2 = 1; #1 clk1 = 1; #49 clk1 = 0; clk2 = 0;
+`ifdef SDF
+    // The event based $timeskew has not reported yet, so it is as active as $skew.
+    #10 expect_counts("clk2 1 before clk1", 1, 1, 1, 0, 0, 0);
+`else
     #10 expect_counts("clk2 1 before clk1", 1, 1, 0, 0, 0, 0);
+`endif
     // reference condition false: $timeskew is dormant
     #20 en = 0;
     #20 clk1 = 1; #10 clk2 = 1; #40 clk1 = 0; clk2 = 0;

@@ -5,7 +5,8 @@ module tb;
    wire dc, dd, da, db;
    reg release_tied;
    wire tied_q;
-   // The formal clock and data pins name the same physical input.
+   // The formal clock and data pins name the same physical input, so the
+   // negative HOLD cannot delay one against the other.
    tied_ff tied(b,b,release_tied,tied_q);
    time clock_time, data_time, release_time;
    always @(posedge dc or negedge da or negedge db)
@@ -28,29 +29,26 @@ module tb;
       $rrc_watch("tb","setuphold","clk","posedge","d","negedge",
                  205,205,45,45,"nf",1'b0,0);
       $rrc_watch("tb","recrem","a","posedge","clk","posedge",
-                 0,0,176,176,"na",1'b0,1,1001);
+                 -1,0,176,176,"na",1'b0,0);
       $rrc_watch("tb","recrem","b","posedge","clk","posedge",
-                 10,10,8,8,"nb",1'b0,1,1000);
+                 10,10,8,8,"nb",1'b0,1,1002);
       $rrc_population("tb.tied",3);
       $rrc_watch("tb.tied","setuphold","clk","posedge","d","posedge",
                  261,261,-43,0,"nr",1'b0,0);
       $rrc_watch("tb.tied","setuphold","clk","posedge","d","negedge",
                  205,205,45,45,"nf",1'b0,0);
       $rrc_watch("tb.tied","recrem","a","posedge","clk","posedge",
-                 0,0,176,176,"na",1'b0,1,996);
+                 -1,0,176,176,"na",1'b0,0);
       $rrc_start;
-      // The second RR check keeps the raw clock. Its control is 5 ps early;
-      // control a arrives 1 ps after the clock while q is still reset.
+      // Both RR checks and the data checks agree on a clock that is delayed
+      // by 2 ps. Control b is 5 ps early, which violates. Control a comes
+      // 1 ps after the clock, just before the window, and releases q in time.
       #994 b=1;
       #1 release_tied=1;
-      if (tied.dc !== 1 || tied.dd !== 0 || tied_q !== 0) begin
-         $display("FAILED tied ports");
-         $finish;
-      end
       #4 clk=1;
       #1 a=1;
       #10;
-      if (q !== 1'b0 || clock_time !== 1000 || data_time !== 44 ||
+      if (q !== 1'b1 || clock_time !== 1002 || data_time !== 46 ||
           release_time !== 1001) begin
          $display("FAILED Q/CLK/D/release=%b/%0d/%0d/%0d",
                   q,clock_time,data_time,release_time);

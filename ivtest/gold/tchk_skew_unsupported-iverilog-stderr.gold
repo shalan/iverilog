@@ -1,0 +1,4 @@
+ivltests/tchk_skew_unsupported.v:10: warning: $skew with this event condition is not supported. The check is ignored.
+ivltests/tchk_skew_unsupported.v:11: warning: $timeskew with this event condition is not supported. The check is ignored.
+ivltests/tchk_skew_unsupported.v:12: warning: $fullskew with this event condition is not supported. The check is ignored.
+ivltests/tchk_skew_unsupported.v:13: warning: $nochange with an edge descriptor list is not supported. The check is ignored.

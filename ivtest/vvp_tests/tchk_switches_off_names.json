@@ -1,0 +1,18 @@
+{
+    "type": "normal",
+    "source": "tchk_switches_names.v",
+    "gold": "tchk_switches_off_names",
+    "iverilog-args": [
+        "-gspecify"
+    ],
+    "vvp-args-extended": [
+        "+tchk_off=tb.nope",
+        "+tchk_off_file=ivltests/tchk_switches_names.txt",
+        "+tchk_off_file=ivltests/no_such_file.txt"
+    ],
+    "vlog95": {
+        "__comment": "Generate scopes are not translated by vlog95",
+        "type": "CE",
+        "gold": ""
+    }
+}

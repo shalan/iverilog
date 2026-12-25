@@ -1,0 +1,11 @@
+{
+    "type": "normal",
+    "source": "tchk_skew_vector.v",
+    "iverilog-args": [
+        "-gspecify"
+    ],
+    "vlog95": {
+        "__comment": "A vector check is translated to one check per bit",
+        "type": "NI"
+    }
+}

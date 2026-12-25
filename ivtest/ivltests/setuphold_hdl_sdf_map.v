@@ -31,11 +31,16 @@ $shc_watch("tb.combined", "setuphold", "C", "posedge", "D", "any", 20, 20, 8, 8,
 $shc_population("tb.neg_first", 3);
 $shc_watch("tb.neg_first", "setup", "C", "posedge", "D", "any", 0, 0, "ns", 1'b0, 0);
 $shc_watch("tb.neg_first", "hold", "C", "posedge", "D", "any", 116, 116, "nh", 1'b0, 1, 120);
+// The -62 delays the reference by 63, so the event at 115 arrives at 178. The
+// notifier of $hold toggles then, not at the violation.
+$shc_notifier_delay("tb.neg_first.nh", 58);
 // Signed limits are kept: the windows are (C+62, C+116) and (C-116, C-62).
 // The second one contains the initialization of D at time 0.
 $shc_watch("tb.neg_first", "setuphold", "C", "posedge", "D", "any", -62, 0, 116, 116, "nc", 1'b0, 0);
 $shc_population("tb.neg_second", 3);
 $shc_watch("tb.neg_second", "setup", "C", "posedge", "D", "any", 116, 116, "ns", 1'b0, 1, 115);
+// Here the data is delayed by 63: its event at 100 arrives at 163.
+$shc_notifier_delay("tb.neg_second.ns", 48);
 $shc_watch("tb.neg_second", "hold", "C", "posedge", "D", "any", 0, 0, "nh", 1'b0, 0);
 $shc_watch("tb.neg_second", "setuphold", "C", "posedge", "D", "any", 116, 116, -62, 0, "nc", 1'b0, 1, 115);
 $shc_watch("tb.partial_setup", "setup", "C", "posedge", "D", "any", 7, 7, "ns", 1'b0, 0);
@@ -59,5 +64,5 @@ $shc_watch("tb.empty_setup", "setuphold", "C", "posedge", "D", "any", 5, 5, 8, 8
 $shc_watch("tb.empty_hold", "setup", "C", "posedge", "D", "any", 20, 20, "ns", 1'b0, 1, 115);
 $shc_watch("tb.empty_hold", "hold", "C", "posedge", "D", "any", 6, 6, "nh", 1'b0, 1, 120);
 $shc_watch("tb.empty_hold", "setuphold", "C", "posedge", "D", "any", 20, 20, 6, 6, "nc", 1'b0, 2, 115, 120);
-$shc_start; #149; $shc_finish; $finish; end
+$shc_start; #249; $shc_finish; $finish; end
 endmodule

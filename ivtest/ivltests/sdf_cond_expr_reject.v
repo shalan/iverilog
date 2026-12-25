@@ -9,7 +9,7 @@ module reject_expr_cell(input A, E, F, input [1:0] V, input [0:0] W,
     if (V[0] == 1'b1) (A => ZI) = (53, 59);
     if (E) (A => ZBARE) = (61, 67);
     if (W == 1'b1) (A => ZW) = (71, 73);
-    if (E == 1) (A => ZUNSIZED) = (79, 83);
+    if (E == 1) (A => ZUNSIZED) = (79, 83);	// the same condition as E == 1'b1
     if (E == 1'sb1) (A => ZSIGNED) = (17, 19);
     if (E == 2'b01) (A => ZWIDE) = (23, 29);
   endspecify
@@ -31,8 +31,8 @@ module top;
   end
   genvar i;
   for (i = 0; i < 9; i = i+1) begin: observe
-    localparam RISE = i == 0 ? 3 : i == 1 ? 41 : i == 2 ? 47 : i == 3 ? 53 : i == 4 ? 61 : i == 5 ? 71 : i == 6 ? 79 : i == 7 ? 17 : 23;
-    localparam FALL = i == 0 ? 5 : i == 1 ? 43 : i == 2 ? 49 : i == 3 ? 59 : i == 4 ? 67 : i == 5 ? 73 : i == 6 ? 83 : i == 7 ? 19 : 29;
+    localparam RISE = i == 0 ? 3 : i == 1 ? 41 : i == 2 ? 47 : i == 3 ? 53 : i == 4 ? 61 : i == 5 ? 71 : i == 6 ? 91 : i == 7 ? 17 : 23;
+    localparam FALL = i == 0 ? 5 : i == 1 ? 43 : i == 2 ? 49 : i == 3 ? 59 : i == 4 ? 67 : i == 5 ? 73 : i == 6 ? 93 : i == 7 ? 19 : 29;
     integer events = 0;
     always @(Z[i]) if ($time > 90) begin
       events = events + 1;

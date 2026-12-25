@@ -1,0 +1,8 @@
+{
+    "type": "normal",
+    "source": "sdf_cond_plain_constants.v",
+    "iverilog-args": [
+        "-gspecify",
+        "-Ttyp"
+    ]
+}

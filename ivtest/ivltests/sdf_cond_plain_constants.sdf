@@ -1,0 +1,10 @@
+(DELAYFILE (SDFVERSION "3.0") (TIMESCALE 1ns)
+ (CELL (CELLTYPE "plain") (INSTANCE u) (DELAY (ABSOLUTE
+  (COND B==1'b0 & C==1'b0 (IOPATH A X (2)))
+  (COND B==1 & C==0 (IOPATH A X (3)))
+  (COND B===1'b0 & C==1 (IOPATH A X (4))))))
+ (CELL (CELLTYPE "sized") (INSTANCE v) (DELAY (ABSOLUTE
+  (COND B==0 & C==0 (IOPATH A X (2)))
+  (COND B==1'b1 & C==0 (IOPATH A X (3)))
+  (COND B===0 & C==1 (IOPATH A X (4)))
+  (COND B==1 & C==1 (IOPATH A X (5)))))))

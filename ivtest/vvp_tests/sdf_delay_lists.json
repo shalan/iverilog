@@ -1,0 +1,12 @@
+{
+    "type": "normal",
+    "source": "sdf_delay_lists.v",
+    "iverilog-args": [
+        "-gspecify",
+        "-Ttyp"
+    ],
+    "vlog95": {
+        "__comment": "Generate scopes are not translated by vlog95",
+        "type": "CE"
+    }
+}

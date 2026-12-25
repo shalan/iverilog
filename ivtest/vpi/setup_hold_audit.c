@@ -291,6 +291,23 @@ static PLI_INT32 put_limits(PLI_BYTE8 *unused)
     vpi_put_delays(match,&d);
     free(owner);free(mode);return 0;
 }
+/* A check that measures an undelayed terminal toggles its notifier only when
+ * the delayed copy of that terminal has changed too. Shift the expected
+ * notifier times of the watches so far by this many ticks. */
+static PLI_INT32 notifier_delay(PLI_BYTE8 *unused)
+{
+    vpiHandle args=vpi_iterate(vpiArgument,vpi_handle(vpiSysTfCall,NULL));
+    char *name=string_arg(args);
+    unsigned long long delay=(unsigned long long)number_arg(args);
+    vpiHandle signal=vpi_handle_by_name(name,NULL);
+    unsigned i,k;
+    (void)unused;
+    if(started || !signal || vpi_scan(args)) { fail("notifier delay arguments");return 0; }
+    for(i=0;i<notifier_count;++i) if(notifiers[i].signal==signal) break;
+    if(i==notifier_count) { fail("notifier delay without a watch");return 0; }
+    for(k=0;k<notifiers[i].expected;++k) notifiers[i].times[k]+=delay;
+    free(name);return 0;
+}
 #endif
 static void timing_event(vpiHandle object, unsigned long long time)
 {
@@ -447,6 +464,7 @@ static void register_all(void)
 #if defined(AUDIT_COMBINED) && defined(vpiTchk)
     tf.tfname="$" AUDIT_PREFIX "_population";tf.calltf=population;vpi_register_systf(&tf);
     tf.tfname="$" AUDIT_PREFIX "_put";tf.calltf=put_limits;vpi_register_systf(&tf);
+    tf.tfname="$" AUDIT_PREFIX "_notifier_delay";tf.calltf=notifier_delay;vpi_register_systf(&tf);
 #endif
     tf.tfname="$" AUDIT_PREFIX "_watch";tf.calltf=watch;vpi_register_systf(&tf);
     tf.tfname="$" AUDIT_PREFIX "_start";tf.calltf=start;vpi_register_systf(&tf);

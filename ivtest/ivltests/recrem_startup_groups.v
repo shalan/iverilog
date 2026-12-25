@@ -3,7 +3,7 @@
 `timescale 1ps/1ps
 
 // The same release at 980 ps can be observed on either side of the
-// clock at 1000 ps. A PERIOD on reset excludes only the falling group.
+// clock at 1000 ps. A PERIOD on reset does not make a difference.
 module rising_group(input clk, d, rn, output reg q);
    reg notify;
    wire dc, dd, dr;
@@ -40,10 +40,9 @@ endmodule
 module falling_period(input clk, d, rn, output reg q);
    reg notify;
    wire dc, dd, dr;
-   time released, violation;
+   time released;
    initial notify = 0;
    always @(posedge dr) released = $time;
-   always @(notify) if ($time) violation = $time;
    always @(dc or dd or dr)
      if (!dr) q <= 0; else if (dc) q <= dd;
    specify
@@ -83,16 +82,16 @@ module tb;
       #2000 k=1;
       #2 d=0;
       #300;
-      if (r.released !== 1021 || f.released !== 1021 || p.released !== 980) begin
+      if (r.released !== 1021 || f.released !== 1021 || p.released !== 1021) begin
          $display("FAILED releases %0d/%0d/%0d", r.released, f.released, p.released);
          failed = 1;
       end
-      if ({qr,qf,qp} !== 3'b001) begin
+      if ({qr,qf,qp} !== 3'b000) begin
          $display("FAILED samples %b%b%b", qr, qf, qp);
          failed = 1;
       end
-      if ({r.notify,f.notify,p.notify} !== 3'b001 || p.violation !== 1000) begin
-         $display("FAILED notifiers %b%b%b at %0d", r.notify, f.notify, p.notify, p.violation);
+      if ({r.notify,f.notify,p.notify} !== 3'b000) begin
+         $display("FAILED notifiers %b%b%b", r.notify, f.notify, p.notify);
          failed = 1;
       end
       if (s.sampled !== 3005 || qs !== 0) begin

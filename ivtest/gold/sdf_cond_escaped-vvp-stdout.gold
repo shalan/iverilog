@@ -1,2 +1,3 @@
-SDF WARNING: ivltests/sdf_cond_escaped.sdf:9: COND not supported.
+SDF WARNING: ivltests/sdf_cond_escaped.sdf:9: COND with this expression is not supported; entry ignored.
+SDF WARNING: ivltests/sdf_cond_escaped.sdf: 1 unsupported entry was ignored.
 PASSED

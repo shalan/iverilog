@@ -1,0 +1,3 @@
+Timing check warning: negative setup limit -4 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:82, scope=tb.invalid
+Timing check warning: negative hold limit -3 of $setuphold cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:82, scope=tb.invalid
+PASSED

@@ -5,7 +5,7 @@ module shared(input C, input [4:5] D, output [1:0] copies);
   reg n0, n1, n2, ns;
   initial begin n0 = 0; n1 = 0; n2 = 0; ns = 0; end
   specify
-    // D[5] also drives a standalone check, which prevents a signed shift.
+    // D[5] also drives a standalone check, which measures the undelayed bit.
     $setup(posedge D[5], posedge C, 2, ns);
     $setuphold(posedge C, negedge D[5], 12, 4, n0,,,,copies[0]);
     // Both edges of D[4] share one delayed bit but have independent limits.
@@ -27,7 +27,7 @@ module top;
     input level;
     input time source_time;
     begin
-      if (copies[0] !== level || shared_at !== source_time) begin
+      if (copies[0] !== level || shared_at !== source_time + 5) begin
         $display("FAILED shared bit at %0d value %b", shared_at, copies[0]);
         failures = failures + 1;
       end
@@ -43,7 +43,7 @@ module top;
     #1;
     $shc_population("top.u", 4);
     $shc_watch("top.u","setup","C","posedge","D[5]","posedge",2,2,"ns",1'b0,0);
-    $shc_watch("top.u","setuphold","C","posedge","D[5]","negedge",12,12,4,4,"n0",1'b0,0);
+    $shc_watch("top.u","setuphold","C","posedge","D[5]","negedge",12,12,-4,0,"n0",1'b0,0);
     $shc_watch("top.u","setuphold","C","posedge","D[4]","negedge",12,12,-4,0,"n1",1'b0,0);
     $shc_watch("top.u","setuphold","C","posedge","D[4]","posedge",12,12,4,4,"n2",1'b0,0);
     $shc_start;

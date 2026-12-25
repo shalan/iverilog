@@ -9,5 +9,8 @@
         "-DONE_TICK",
         "-s",
         "warning_tb"
-    ]
+    ],
+    "vlog95": {
+        "gold": "recrem_falling_removal_sdf_tick-vlog95"
+    }
 }

@@ -25,7 +25,7 @@ module top(input a, b, output [9:0] y);
   AND2 u6 (a, b, y[6]);       // PORT on one input of two
   BUFX u7 (a, y[7]);          // annotated from the parent with a hierarchical name
   VEC  u8 ({a, b}, y[8]);     // vector port: refused
-  BUFX u9 (n1, y[9]);         // PORT then smaller INTERCONNECT: clamps
+  BUFX u9 (n1, y[9]);         // PORT then a smaller INTERCONNECT: INTERCONNECT replaces
 endmodule
 module tb;
   reg a = 0, b = 1;
@@ -56,7 +56,7 @@ module tb;
     chk(5, 2.0 + 1.3, "PORT 0.4 + INTERCONNECT increment 0.9");
     chk(6, 1.6, "PORT on AND2.A");
     chk(7, 1.25, "PORT with hierarchical name");
-    chk(9, 2.0 + 0.4, "INTERCONNECT 0.1 below PORT 0.4: PORT kept");
+    chk(9, 2.0 + 0.1, "PORT 0.4 replaced by INTERCONNECT 0.1");
     t0 = $realtime; a = 0; #30;
     chk(0, 1.3, "PORT fall 0.3 + IOPATH 1");
     t0 = $realtime; b = 0; #5 b = 1; #30;

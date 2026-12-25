@@ -1,0 +1,13 @@
+{
+    "type": "normal",
+    "source": "sdf_white_space.v",
+    "gold": "sdf_white_space",
+    "iverilog-args": [
+        "-gspecify",
+        "-Ttyp"
+    ],
+    "vlog95": {
+        "__comment": "The translation has other line numbers",
+        "gold": ""
+    }
+}

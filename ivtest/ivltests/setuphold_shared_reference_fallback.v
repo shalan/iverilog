@@ -14,17 +14,18 @@ module tb;
       #1;
       $shc_population("tb",2);
       $shc_watch("tb","setuphold","clk","posedge","d","posedge",
-                 0,0,64,64,"rise_note",1'b0,1,1000);
+                 0,0,64,64,"rise_note",1'b0,1,1005);
       $shc_watch("tb","setuphold","clk","posedge","d","negedge",
-                 0,0,236,236,"fall_note",1'b0,0);
+                 -4,0,236,236,"fall_note",1'b0,0);
       $shc_start;
-      // Moving the reference to 1005 would sample 1 and lose the first
-      // declaration's HOLD violation. Both edges occur at 1000, in this order.
+      // The second declaration delays the reference to 1005, where it samples
+      // 1. Both edges occur at 1000, in this order, so the first declaration
+      // must still report its HOLD violation.
       #999 clk=1;
       #0 d=1;
       #100;
-      if (clock_time !== 1000 || q !== 1'b0) begin
-         $display("FAILED: zero-SETUP sibling sampled a different bit");
+      if (clock_time !== 1005 || q !== 1'b1) begin
+         $display("FAILED: clock at %0d, Q=%b", clock_time, q);
          $finish;
       end
       $shc_finish;

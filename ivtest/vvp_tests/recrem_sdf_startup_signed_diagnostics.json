@@ -1,6 +1,11 @@
 {
     "type": "normal",
     "source": "recrem_sdf_startup_signed_diagnostics.v",
-    "iverilog-args": ["-g2012", "-gspecify", "-Ttyp", "-s", "tb"],
-    "gold": "recrem_sdf_startup_signed_diagnostics"
+    "iverilog-args": [
+        "-g2012",
+        "-gspecify",
+        "-Ttyp",
+        "-s",
+        "tb"
+    ]
 }

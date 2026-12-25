@@ -22,7 +22,7 @@ module tb;
   integer a_count,b_count;
   reg failed;
   always @(posedge a.dd) begin
-    if ($time != 200) begin
+    if ($time != 261) begin
       $display("FAILED: gated dd at %0t",$time); failed=1;
     end
     a_count=a_count+1;
@@ -37,12 +37,12 @@ module tb;
     a_count=0; b_count=0; failed=0;
     $sdf_annotate("ivltests/paired_timing_gate_signed_sdf.sdf",tb);
     #1; k=0; d=0; g=1;
-    $shc_watch("tb.a","setuphold","K","posedge","D","posedge",0,0,0,0,"n",1'b0,0);
+    $shc_watch("tb.a","setuphold","K","posedge","D","posedge",120,120,-60,0,"n",1'b0,0);
     $shc_watch("tb.b","setuphold","K","posedge","D","posedge",120,120,-60,0,"n",1'b0,0);
     $shc_start;
     #199 d=1;
     #20 k=1;
-    #1; if (gated_q !== 1 || plain_q !== 0) begin
+    #1; if (gated_q !== 0 || plain_q !== 0) begin
       $display("FAILED: captured data"); failed=1;
     end
     #41; if (a_count!=1 || b_count!=1) begin

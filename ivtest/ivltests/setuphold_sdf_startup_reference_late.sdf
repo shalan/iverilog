@@ -1,4 +1,5 @@
 (DELAYFILE (SDFVERSION "3.0") (TIMESCALE 1ps)
  (CELL (CELLTYPE "startup_reference_ff") (INSTANCE b)
   (TIMINGCHECK
-   (SETUPHOLD (negedge d) (posedge clk) (-22) (80)))))
+   (SETUPHOLD (negedge d) (posedge clk) (-22) (80))
+   (SETUPHOLD (negedge d) (posedge clk) (-8) (254)))))

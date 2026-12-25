@@ -1,0 +1,2 @@
+Timing check warning: negative removal limit -39 of $recrem cannot be met together with the other limits on its terminals; using zero, work/vlog95.v:93, scope=warning_tb.u
+PASSED

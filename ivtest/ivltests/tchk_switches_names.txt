@@ -1,0 +1,7 @@
+# Comments start here, or after a blank.
+
+tb.u1#2 # this one has a # inside
+	tb.\u1.x,y # as in the netlist
+#tb.u1
+tb.gen[1].\core.reg[0]   
+tb.u[4]

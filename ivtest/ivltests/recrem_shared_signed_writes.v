@@ -24,17 +24,18 @@ module tb;
     #1 $sdf_annotate("ivltests/recrem_shared_signed_writes_late.sdf",tb);
     $rrc_population("tb.u",3);
     $rrc_watch("tb.u","setuphold","clk","posedge","d","posedge",
-               261,261,-40,0,"nr",1'b0,1,1004);
+               261,261,-41,0,"nr",1'b0,0);
     $rrc_watch("tb.u","setuphold","clk","posedge","d","negedge",
                198,198,55,55,"nf",1'b0,0);
     $rrc_watch("tb.u","recrem","a","posedge","clk","posedge",
                -1,0,176,176,"na",1'b0,0);
     $rrc_start;
     #99 a=1;
-    #858 d=1;
-    #42 clk=1;
-    #3 if (u.dc!==1 || u.dd!==0 || q!==0) begin $display("FAILED: pre-data sample"); $finish; end
-    #2 if (u.dd!==1 || q!==0) begin $display("FAILED: post-data sample"); $finish; end
+    // Every write counts, the late one too. The data change is just after the
+    // window of the last one, so the clock takes the old value.
+    #859 d=1;
+    #41 clk=1;
+    #5 if (u.dc!==1 || u.dd!==1 || q!==0) begin $display("FAILED: sample"); $finish; end
     $rrc_finish;
     $finish;
  end

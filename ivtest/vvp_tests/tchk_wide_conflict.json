@@ -1,0 +1,12 @@
+{
+    "type": "normal",
+    "source": "tchk_wide_conflict.v",
+    "gold": "tchk_wide_conflict",
+    "iverilog-args": [
+        "-gspecify"
+    ],
+    "vlog95": {
+        "__comment": "A vector check is translated to one check per bit",
+        "gold": ""
+    }
+}

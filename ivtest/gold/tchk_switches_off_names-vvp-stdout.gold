@@ -1,0 +1,7 @@
+Timing check warning: cannot read ivltests/no_such_file.txt
+Timing check warning: +tchk_off scope tb.nope is not in the design.
+Timing check warning: +tchk_off scope tb.u[4] is not in the design.
+Timing violation: $setuphold setup at 11 (module units), interval=1 limit=5, ivltests/tchk_switches_names.v:5, scope=tb.u[3]
+Timing violation: $setuphold setup at 11 (module units), interval=1 limit=5, ivltests/tchk_switches_names.v:5, scope=tb.u1
+Timing violation: $setuphold setup at 11 (module units), interval=1 limit=5, ivltests/tchk_switches_names.v:5, scope=tb.gen[0].core.reg[0]
+end

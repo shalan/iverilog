@@ -1,0 +1,14 @@
+{
+    "type": "normal",
+    "source": "sdf_recover.v",
+    "gold": "sdf_recover",
+    "iverilog-args": [
+        "-gspecify",
+        "-Ttyp"
+    ],
+    "vlog95": {
+        "__comment": "Generate scopes are not translated by vlog95",
+        "type": "CE",
+        "gold": ""
+    }
+}

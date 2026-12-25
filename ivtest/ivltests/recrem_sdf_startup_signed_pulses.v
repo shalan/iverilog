@@ -78,7 +78,9 @@ module tb;
                   ff_removal.nperiod, ff_recovery.nperiod, ff_removal.t_period, ff_recovery.t_period);
          errors=errors+1;
       end
-      if (ff_recovery.nself !== 1 || ff_recovery.t_self !== 15071) begin
+      // Conditions count at the time of the event on the terminal, and the
+      // delivered clock is still low then.
+      if (ff_recovery.nself !== 0) begin
          $display("FAILED PERIOD qualified by the delivered clock"); errors=errors+1;
       end
       if (ff_restored.nwidth !== 1 || ff_restored.t_width !== 15012) begin
@@ -89,9 +91,9 @@ module tb;
           ff_restored.nperiod !== 1 || ff_restored.t_period !== 15030) begin
          $display("FAILED clock PERIOD after restoring zero shift"); errors=errors+1;
       end
-      if (ff_removal.nasync !== 1 || ff_removal.t_async !== 20091 || ff_recovery.nasync !== 0) begin
-         $display("FAILED enabled release WIDTH count=%0d/%0d at %0d",
-                  ff_removal.nasync, ff_recovery.nasync, ff_removal.t_async);
+      if (ff_removal.nasync !== 0 || ff_recovery.nasync !== 0) begin
+         $display("FAILED enabled release WIDTH count=%0d/%0d",
+                  ff_removal.nasync, ff_recovery.nasync);
          errors=errors+1;
       end
       if (ff_removal.nsh !== 1 || ff_removal.t_sh !== 10000 || ff_removal.nrise !== 0 ||

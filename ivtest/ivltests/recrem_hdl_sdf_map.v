@@ -31,11 +31,16 @@ $rrc_watch("tb.combined", "recrem", "D", "any", "C", "posedge", 20, 20, 8, 8, "n
 $rrc_population("tb.neg_first", 3);
 $rrc_watch("tb.neg_first", "recovery", "D", "any", "C", "posedge", 0, 0, "ns", 1'b0, 0);
 $rrc_watch("tb.neg_first", "removal", "D", "any", "C", "posedge", 116, 116, "nh", 1'b0, 1, 120);
+// The -62 delays the clock by 63, so the event at 115 arrives at 178. The
+// notifier of $removal toggles then, not at the violation.
+$rrc_notifier_delay("tb.neg_first.nh", 58);
 // Signed limits are kept: the windows are (C+62, C+116) and (C-116, C-62).
 // The second one contains the initialization of D at time 0.
 $rrc_watch("tb.neg_first", "recrem", "D", "any", "C", "posedge", -62, 0, 116, 116, "nc", 1'b0, 0);
 $rrc_population("tb.neg_second", 3);
 $rrc_watch("tb.neg_second", "recovery", "D", "any", "C", "posedge", 116, 116, "ns", 1'b0, 1, 115);
+// Here the reference is delayed by 63: its event at 100 arrives at 163.
+$rrc_notifier_delay("tb.neg_second.ns", 48);
 $rrc_watch("tb.neg_second", "removal", "D", "any", "C", "posedge", 0, 0, "nh", 1'b0, 0);
 $rrc_watch("tb.neg_second", "recrem", "D", "any", "C", "posedge", 116, 116, -62, 0, "nc", 1'b0, 1, 115);
 $rrc_watch("tb.partial_recovery", "recovery", "D", "any", "C", "posedge", 7, 7, "ns", 1'b0, 0);
@@ -59,5 +64,5 @@ $rrc_watch("tb.empty_recovery", "recrem", "D", "any", "C", "posedge", 5, 5, 8, 8
 $rrc_watch("tb.empty_removal", "recovery", "D", "any", "C", "posedge", 20, 20, "ns", 1'b0, 1, 115);
 $rrc_watch("tb.empty_removal", "removal", "D", "any", "C", "posedge", 6, 6, "nh", 1'b0, 1, 120);
 $rrc_watch("tb.empty_removal", "recrem", "D", "any", "C", "posedge", 20, 20, 6, 6, "nc", 1'b0, 2, 115, 120);
-$rrc_start; #149; $rrc_finish; $finish; end
+$rrc_start; #249; $rrc_finish; $finish; end
 endmodule

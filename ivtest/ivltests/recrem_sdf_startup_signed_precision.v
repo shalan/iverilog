@@ -32,17 +32,18 @@ module tb;
       $rrc_exact_set("tb.even_rec",0,12,32'h00200000,2,2);
       $rrc_exact_set("tb.odd_rem", 32'h00200000,1,0,13,2);
       $rrc_exact_set("tb.even_rem",32'h00200000,2,0,14,2);
+      // Annotating the other limit keeps it exact.
       $sdf_annotate("ivltests/recrem_sdf_startup_signed_precision.sdf",tb);
-      $rrc_exact_expect("tb.odd_rec", 0,11,32'h00200000,1,2);
+      $rrc_exact_expect("tb.odd_rec", 0,0,32'h00200000,1,2);
       $rrc_exact_expect("tb.even_rec",0,0,32'h00200000,2,2);
-      $rrc_exact_expect("tb.odd_rem", 32'h00200000,1,0,13,2);
+      $rrc_exact_expect("tb.odd_rem", 32'h00200000,1,0,0,2);
       $rrc_exact_expect("tb.even_rem",32'h00200000,2,0,0,2);
       clk=0; d=1; a=0;
       #100 clk=1; #20 a=1; #50;
-      if (clock_time[0] !== 100 || clock_time[1] !== 102 ||
+      if (clock_time[0] !== 102 || clock_time[1] !== 102 ||
           clock_time[2] !== 100 || clock_time[3] !== 100 ||
           async_time[0] !== 120 || async_time[1] !== 120 ||
-          async_time[2] !== 120 || async_time[3] !== 168) begin
+          async_time[2] !== 168 || async_time[3] !== 168) begin
          $display("FAILED: unexpected delayed clock or release");
       end else $rrc_exact_finish;
       $finish;

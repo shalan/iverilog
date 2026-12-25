@@ -14,15 +14,15 @@ module tb;
    initial begin
       clk=1; d=1; rn=0; note=0;
       #1;
-      // A late negative request rounds to zero. It must not replace
-      // the other limit or create a violation at a gap of 21 ps.
+      // A negative request that rounds to zero is a limit of zero. The
+      // other one creates violations at gaps of 21 and 121 ps.
       $rrc_put("tb", 236, -0.4, "real");
       $rrc_watch("tb","setuphold","clk","negedge","d","posedge",
                  0,0,0,0,"",1'bx,0);
       $rrc_watch("tb","setuphold","clk","negedge","d","negedge",
                  0,0,0,0,"",1'bx,0);
       $rrc_watch("tb","recrem","rn","posedge","clk","negedge",
-                 9,9,18,18,"note",1'b0,1,206);
+                 236,236,0,0,"note",1'b0,2,100,200);
       $rrc_start;
       #78 rn=1; #21 clk=0;
       #20 clk=1; rn=0;

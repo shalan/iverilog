@@ -12,12 +12,14 @@ module tb;
     #1;
     $rrc_population("tb",2);
     $rrc_watch("tb","recrem","a","posedge","clk","negedge",
-               0,0,176,176,"nfall",1'b0,1,51);
+               -1,0,176,176,"nfall",1'b0,1,51);
     $rrc_watch("tb","recrem","b","posedge","clk","posedge",
-               0,0,65,65,"nlarge",1'b0,1,52);
+               -65,0,65,65,"nlarge",1'b0,1,52);
     $rrc_start;
     #9 clk=1;
     #40 clk=0;
+    // The falling edge 1 ps before is outside the window of a, but the one at
+    // time zero is inside.
     #1 a=1;
     #1 b=1;
     #1;

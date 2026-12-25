@@ -29,11 +29,12 @@ module tb;
       #1;
       $rrc_watch("tb","setuphold","gate","negedge","d","posedge",0,0,0,0,"np",1'b0,0);
       $rrc_watch("tb","setuphold","gate","negedge","d","negedge",0,0,0,0,"nn",1'b0,0);
-`ifdef SHARED_RELEASE
-      $rrc_watch("tb","recrem","rn","posedge","gate","negedge",60,60,0,0,"nr",1'b0,1,1000);
-      $rrc_watch("tb","recovery","rn","posedge","gate","negedge",30,30,"ns",1'b0,1,1000);
-`else
       $rrc_watch("tb","recrem","rn","posedge","gate","negedge",60,60,-40,0,"nr",1'b0,0);
+`ifdef SHARED_RELEASE
+      // The notifier waits for the delayed release.
+      $rrc_watch("tb","recovery","rn","posedge","gate","negedge",30,30,"ns",1'b0,1,1000);
+      $rrc_notifier_delay("tb.ns",21);
+`else
       $rrc_watch("tb","recovery","other_n","posedge","gate","negedge",30,30,"ns",1'b0,1,1000);
 `endif
       $rrc_watch("tb","removal","other_n","posedge","gate","negedge",30,30,"nm",1'b0,1,1006);
@@ -49,11 +50,7 @@ module tb;
          $display("FAILED clock at %0d",closed_at);
          failed=1;
       end
-`ifdef SHARED_RELEASE
-      if (released_at !== 980 || q !== 1) begin
-`else
       if (released_at !== 1021 || q !== 0) begin
-`endif
          $display("FAILED release at %0d, Q=%b",released_at,q);
          failed=1;
       end

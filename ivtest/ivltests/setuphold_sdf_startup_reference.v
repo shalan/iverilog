@@ -26,7 +26,7 @@ module tb;
    no_delayed_clock legacy(raw_clk,raw_d);
    initial begin
       #1 raw_clk=0; raw_d=1;
-      #99 raw_clk=1; #1 raw_d=0;
+      #99 raw_clk=1; #6 raw_d=0;
    end
 `endif
 
@@ -60,8 +60,8 @@ module tb;
 `endif
       #1 clk=0; d=1;
 `ifdef REJECT_UPDATES
-      // A delayed CLK transition has been scheduled. A new negative SETUP
-      // must not move it or replace either field of the bound pair.
+      // A delayed CLK transition has been scheduled. Annotating other limits
+      // and then the same ones again must not move it.
       #1 $sdf_annotate("ivltests/setuphold_sdf_startup_reference_late.sdf",tb);
       #1;
 `else
@@ -80,11 +80,10 @@ module tb;
       $shc_watch("tb.b","setuphold","clk","posedge","d","negedge",
                  -8,0,254,254,"nf",1'b0,2,7240,8236);
 `ifdef REJECT_UPDATES
-      // With no named delayed clock, the zero-SETUP approximation must
-      // retain a positive HOLD supplied in the same SDF entry.
+      // The negative SETUP also works without a named delayed clock.
       $shc_population("tb.legacy",1);
       $shc_watch("tb.legacy","setuphold","clk","posedge","d","negedge",
-                 0,0,236,236,"n",1'b0,1,101);
+                 -4,0,236,236,"n",1'b0,1,106);
 `endif
       $shc_start;
 `endif

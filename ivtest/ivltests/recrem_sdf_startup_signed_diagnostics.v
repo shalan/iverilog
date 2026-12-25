@@ -17,10 +17,15 @@ module tb;
    reset_ff n(clk, d, rst_n);
 
    initial begin
-      // One tick warns. Zero and negative widths are errors.
+      // Some of the limits in these files leave no window, but later ones
+      // replace them. Only the limits at the next event count, so there is
+      // nothing to report.
       $sdf_annotate("ivltests/recrem_sdf_startup_signed_reject.sdf", tb);
       clk = 0; d = 1; rst_n = 0;
       #1 $sdf_annotate("ivltests/recrem_sdf_startup_signed_late.sdf", tb);
+      #1 clk = 1;
+      #1 rst_n = 1;
+      #100 $display("PASSED");
       $finish(0);
    end
 endmodule

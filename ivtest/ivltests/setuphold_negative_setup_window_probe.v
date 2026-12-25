@@ -23,10 +23,12 @@ module tb;
   always @(posedge interior.dc) cc = $time;
   initial begin
     #1; c=0; d=0;
+    // The first two leave no window with these limits, so the negative one is
+    // not used. The limits stay as given.
     $shc_watch("tb.invalid", "setuphold", "C","posedge","D","posedge",
-               0,0,0.050,50,"n",1'b0,1,110);
+               -0.060,0,0.050,50,"n",1'b0,1,110);
     $shc_watch("tb.equal_pair", "setuphold", "C","posedge","D","posedge",
-               0,0,0.050,50,"n",1'b0,1,110);
+               -0.050,0,0.050,50,"n",1'b0,1,110);
     $shc_watch("tb.interior", "setuphold", "C","posedge","D","posedge",
                -0.040,0,0.050,50,"n",1'b0,0);
     $shc_start;

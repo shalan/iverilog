@@ -23,10 +23,16 @@ module warning_tb;
       $sdf_annotate("ivltests/recrem_falling_removal.sdf", u);
 `endif
       // A retained 13 ps removal would report a violation 6 ps after closing.
+      // The removal limit of -357 delays the release by 358, also when it is
+      // annotated late. The one of -39 leaves no window, so it is not used.
       #19999 en = 0;
       #6 rn = 1;
-      #200;
+      #400;
+`ifdef ONE_TICK
       if (released === 20006 && q === 0 && violations == 0)
+`else
+      if (released === 20364 && q === 0 && violations == 0)
+`endif
         $display("PASSED");
       else
         $display("FAILED: release=%0d q=%b violations=%0d", released, q, violations);

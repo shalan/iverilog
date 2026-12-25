@@ -17,8 +17,8 @@ module tb;
   specify
 `ifdef VECTOR_SOURCE
     $setuphold(posedge k, d, 1, 1, , , , dk, dd[0]);
-`elsif SELECTED_REFERENCE
-    $recrem(negedge r[0], posedge k, 1, 1, , , , dd[1], dk);
+`elsif VECTOR_REFERENCE
+    $recrem(negedge r, posedge k, 1, 1, , , , dd[1], dk);
 `else
     $setuphold(posedge k, d[0], 1, 1, , , , dk, dd[0]);
 `endif

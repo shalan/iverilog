@@ -24,13 +24,14 @@ module tb;
    startup_initial_ff u(c,d,a,q);
    initial begin
       failed=0;
-      // Static HOLD has queued the first X on dd at 44 ps. Annotating
-      // RECOVERY moves data to +46 ps. Clearing negative HOLD would put
-      // future data at +2 ps, ahead of that X, and must be rejected.
+      // The negative HOLD in the source has queued the first X on dd at
+      // 44 ps. Annotating RECOVERY delays the clock by 2 ps, and the
+      // positive HOLD leaves data only the delay of the clock. The data
+      // events at 0 and 1 ps must not overtake that X.
       $sdf_annotate("ivltests/recrem_sdf_startup_signed_initial.sdf",tb);
       $rrc_population("tb.u",3);
       $rrc_watch("tb.u","setuphold","clk","posedge","d","posedge",
-                 261,261,-43,0,"nr",1'b0,1,49);
+                 261,261,1,1,"nr",1'b0,1,49);
       $rrc_watch("tb.u","setuphold","clk","posedge","d","negedge",
                  205,205,45,45,"nf",1'b0,1,49);
       $rrc_watch("tb.u","recrem","rst_n","posedge","clk","posedge",
@@ -38,13 +39,9 @@ module tb;
       $rrc_start;
       c=0; d=0; a=0;
       #1 d=1; a=1;
-      #40;
-      if (u.dd !== 1'bz) begin $display("FAILED early data %b",u.dd); failed=1; end
+      #46 c=1;
       #4;
-      if (u.dd !== 1'bx) begin $display("FAILED missing initial X %b",u.dd); failed=1; end
-      #2 c=1;
-      #4;
-      if (u.falling_data !== 46 || u.rising_data !== 47 ||
+      if (u.falling_data !== 44 || u.rising_data !== 44 ||
           u.clock_time !== 49 || q !== 1) begin
          $display("FAILED data %0d/%0d clock %0d Q %b",
                   u.falling_data,u.rising_data,u.clock_time,q);

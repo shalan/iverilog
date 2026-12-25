@@ -1,2 +1,2 @@
-SDF WARNING: ivltests/recrem_falling_removal_sdf_tick.sdf:5: sorry: negative REMOVAL limit on combined RECREM in warning_tb.u is not currently supported; using zero.
+Timing check warning: negative removal limit -39 of $recrem cannot be met together with the other limits on its terminals; using zero, ./ivltests/recrem_falling_control_width.v:18, scope=warning_tb.u
 PASSED

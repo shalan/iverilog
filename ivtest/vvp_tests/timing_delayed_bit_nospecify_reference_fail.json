@@ -6,6 +6,6 @@
         "-gno-specify",
         "-s",
         "tb",
-        "-DSELECTED_REFERENCE"
+        "-DVECTOR_REFERENCE"
     ]
 }

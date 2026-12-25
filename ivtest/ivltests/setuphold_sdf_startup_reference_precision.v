@@ -22,19 +22,23 @@ module tb;
    $shc_exact_set("tb.invalid",0,14,0,17);
    $sdf_annotate("ivltests/setuphold_sdf_startup_reference_precision.sdf",tb);
 `ifndef CHECK_DIAGNOSTICS
-   $shc_exact_expect("tb.odd",0,11,32'h00200000,1);
+   // Annotating SETUP keeps HOLD exact.
+   $shc_exact_expect("tb.odd",0,0,32'h00200000,1);
    $shc_exact_expect("tb.even",0,0,32'h00200000,2);
    $shc_exact_expect("tb.tiny",0,0,32'h00200000,3);
-   // On an initially unsigned pair, retain SDF's existing recovery for
-   // an explicitly negative SETUP and HOLD in the same entry.
+   // Two negative limits read as zero ticks. They cannot both be met.
    $shc_exact_expect("tb.invalid",0,0,0,0);
+`endif
    {c1,c2,c3,c4,d1,d2,d3,d4}=0;
    #100 {c1,c2,c3,c4}=15;
    #20;
-   if (t1 !== 100 || t2 !== 105 || t3 !== 100 || t4 !== 100) begin
+   if (t1 !== 105 || t2 !== 105 || t3 !== 100 || t4 !== 100) begin
       $display("FAILED: clock deliveries %0d %0d %0d %0d", t1,t2,t3,t4);
       $finish;
    end
+`ifdef CHECK_DIAGNOSTICS
+   $display("PASSED");
+`else
    $shc_exact_finish;
 `endif
    $finish(0);

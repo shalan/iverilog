@@ -1,0 +1,23 @@
+SDF ERROR: ivltests/sdf_recover.sdf:4: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:4: Invalid/malformed header entry; entry skipped
+SDF ERROR: ivltests/sdf_recover.sdf:11: Unable to match ModPath B -> Y in tb.u0
+SDF ERROR: ivltests/sdf_recover.sdf:13: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:13: Syntax error between CELL entries; entry skipped
+SDF ERROR: ivltests/sdf_recover.sdf:16: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:16: Invalid/malformed IOPATH
+SDF ERROR: ivltests/sdf_recover.sdf:17: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:17: Invalid/malformed IOPATH
+SDF ERROR: ivltests/sdf_recover.sdf:18: Unable to match ModPath posedge A -> Y in tb.u1
+SDF ERROR: ivltests/sdf_recover.sdf:22: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:22: Invalid/malformed timing check; entry skipped
+SDF ERROR: ivltests/sdf_recover.sdf:22: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:22: Invalid/malformed timing check; entry skipped
+SDF ERROR: ivltests/sdf_recover.sdf:24: syntax error
+SDF ERROR: ivltests/sdf_recover.sdf:24: Syntax error in CELL
+SDF ERROR: ivltests/sdf_recover.sdf:29: Unable to match ModPath B -> Y in tb.u4
+SDF ERROR: ivltests/sdf_recover.sdf:33: Cannot find gen[0] in scope tb.
+SDF ERROR: ivltests/sdf_recover.sdf:33: Unable to find gen\[0\] in scope tb.
+SDF ERROR: ivltests/sdf_recover.sdf: SDF parsed with syntax errors. Earlier annotation updates remain in effect. First parser error at line 4. Last INSTANCE processed at line 34.
+SDF WARNING: ivltests/sdf_recover.sdf: 3 unsupported entries were ignored (list them with the vvp flag -sdf-warn).
+SDF WARNING: ivltests/sdf_recover.sdf: 2 values have no typ number and annotated nothing; select another one with iverilog -Tmin, -Ttyp or -Tmax (list them with the vvp flag -sdf-warn).
+PASSED

@@ -3,7 +3,9 @@
   (TIMINGCHECK
    (SETUPHOLD (negedge d) (posedge clk) (-80) (2))
    (SETUPHOLD (negedge d) (posedge clk) () (5))
-   (SETUPHOLD (posedge d) (posedge clk) (0) (64))))
+   (SETUPHOLD (posedge d) (posedge clk) (0) (64))
+   (SETUPHOLD (negedge d) (posedge clk) (-4) (236))
+   (SETUPHOLD (posedge d) (posedge clk) (99) ())))
  (CELL (CELLTYPE "no_delayed_clock") (INSTANCE legacy)
   (TIMINGCHECK (SETUPHOLD (negedge d) (posedge clk) (-4) (5))
                (SETUPHOLD (negedge d) (posedge clk) (-4) (236))

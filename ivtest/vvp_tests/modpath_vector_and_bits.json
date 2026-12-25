@@ -1,0 +1,12 @@
+{
+    "type": "normal",
+    "source": "modpath_vector_and_bits.v",
+    "gold": "modpath_vector_and_bits",
+    "iverilog-args": [
+        "-gspecify"
+    ],
+    "vlog95": {
+        "__comment": "The translation has other line numbers",
+        "gold": ""
+    }
+}

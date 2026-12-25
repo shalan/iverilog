@@ -4,7 +4,8 @@ SDF ERROR: ivltests/sdf_cond_or_reject.sdf:7: Unable to match ModPath A -> ZL in
 SDF ERROR: ivltests/sdf_cond_or_reject.sdf:8: Unable to match ModPath A -> Z in top.untouched
 SDF ERROR: ivltests/sdf_cond_or_reject.sdf:9: Unable to match ModPath A -> Z in top.untouched
 SDF ERROR: ivltests/sdf_cond_or_reject.sdf:10: Unable to match ModPath A -> Z in top.untouched
-SDF WARNING: ivltests/sdf_cond_or_reject.sdf:11: COND not supported.
+SDF WARNING: ivltests/sdf_cond_or_reject.sdf:11: COND with this expression is not supported; entry ignored.
 SDF ERROR: ivltests/sdf_cond_or_reject.sdf:12: Unable to match ModPath A -> Z in top.untouched
-SDF WARNING: ivltests/sdf_cond_or_reject.sdf:13: COND not supported.
+SDF WARNING: ivltests/sdf_cond_or_reject.sdf:13: COND with this expression is not supported; entry ignored.
+SDF WARNING: ivltests/sdf_cond_or_reject.sdf: 2 unsupported entries were ignored.
 PASSED

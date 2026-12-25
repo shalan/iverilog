@@ -1,0 +1,12 @@
+{
+    "type": "normal",
+    "source": "tchk_skew_unsupported.v",
+    "gold": "tchk_skew_unsupported",
+    "iverilog-args": [
+        "-gspecify"
+    ],
+    "vlog95": {
+        "__comment": "The translation has other line numbers",
+        "gold": ""
+    }
+}
