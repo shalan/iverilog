@@ -579,7 +579,9 @@ are preceded by::
 
 The number is unique in the scope and applies to the next timing check
 record only. Checks in one group, in one instance, report at most one
-violation and toggle the notifier at most once per time step.
+violation and toggle the notifier at most once per time step. The skew
+checks of a group are one check of the two vectors: a change of any bit is an
+event of its vector.
 
 Array Index Statements
 ----------------------

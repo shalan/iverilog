@@ -137,11 +137,22 @@ arguments to control aspects of SDF support.
 
   Print warnings and info messages.
 
+* -sdf-summary
+
+  Print one line for every SDF file with the number of cells it named and of
+  the delays and timing check limits it set. A file that was read but did not
+  fit the design shows as zeros.
+
 The delay entries of an SDF file are annotated as follows.
 
 * IOPATH, COND and CONDELSE
 
-  Module path delays, with 1, 2, 3, 6 or 12 values. A COND expression has
+  Module path delays, with 1, 2, 3, 6 or 12 values. A list of 4 or 5 values
+  leaves out the last of 6, and one of 7 to 11 values the last of 12. An empty
+  value ``()``, one that is left out and one without the number that ``-Tmin``,
+  ``-Ttyp`` or ``-Tmax`` selects, such as ``(1::3)`` for ``-Ttyp``, keep the
+  delay of their own transitions. The last kind is counted in one warning at
+  the end of the file, since it can be every value of a file. A COND expression has
   to name the condition the specify block uses. It can be a scalar signal, a
   comparison of one with ``1'b0`` or ``1'b1``, and ``!``, ``~``, ``&&``,
   ``||``, ``&`` and ``|`` of those. ``!`` and ``~`` are taken as the same
@@ -165,7 +176,9 @@ The delay entries of an SDF file are annotated as follows.
   delay of a scalar input port from every source that drives it. An
   absolute PORT value replaces what earlier INTERCONNECT entries gave the
   same port, and an absolute INTERCONNECT value replaces an earlier PORT
-  value for its own source.
+  value for its own source. A port with several sources is an exception: when
+  the INTERCONNECT value is below the PORT value, the delay stays at the
+  latter, with a warning.
 
 * DEVICE
 
@@ -183,20 +196,27 @@ The delay entries of an SDF file are annotated as follows.
   The pulse limits of a module path. A pulse on the path output that is
   shorter than the reject limit is removed, and one shorter than the error
   limit is shown as ``x``. Both limits default to the path delay, and a limit
-  above the delay acts as the delay. Limits given by SDF stay in force when
-  the delay is annotated again. PATHPULSEPERCENT is applied to the delays
-  the path has once the whole file is read. Pulse limits on INTERCONNECT and
-  PORT values are ignored.
+  above the delay acts as the delay. The entries apply in the order of the
+  file. An absolute delay without limits also replaces the limits that an
+  earlier entry gave the path, by the default; ``((delay) () ())`` keeps them,
+  and so does an INCREMENT. PATHPULSEPERCENT is a percentage of the delays that
+  the path has once the whole file is read, unless a later entry gives other
+  limits. Pulse limits on a path to a whole vector and on INTERCONNECT and PORT
+  values are ignored.
 
 The timing check entries SETUP, HOLD, SETUPHOLD, RECOVERY, REMOVAL, RECREM,
 WIDTH, PERIOD, SKEW, BIDIRECTSKEW and NOCHANGE set the limits of the matching
 specify timing checks. SKEW matches ``$skew`` and ``$timeskew``, BIDIRECTSKEW
 ``$fullskew`` and NOCHANGE ``$nochange``. A port without an index matches
-every bit of a vector terminal, and ``name[index]`` one bit.
+every bit of a vector terminal, and ``name[index]`` one bit. The SCOND and
+CCOND qualifiers are ignored, and their limits are used without them.
 
-Entries that are not supported (NETDELAY, TIMINGENV, LABEL, the SCOND and
-CCOND qualifiers) and entries with a syntax
-error are skipped one at a time, and annotation goes on with the next entry.
+The path of an INSTANCE can lead through generate blocks. Characters such as
+the brackets of ``gen[0]`` have to be escaped there: ``gen\[0\]/u1``.
+
+Entries that are not supported (NETDELAY, TIMINGENV, LABEL, a COND expression
+of another form) and entries, header items and cells with a syntax error are
+skipped one at a time, and annotation goes on with the next one.
 Syntax errors are always reported. Unsupported entries are counted in one
 warning at the end of the file and listed individually with ``-sdf-warn``.
 
@@ -222,13 +242,16 @@ control them at run time without recompiling.
 
   Turn off the timing checks in the named instance and everything below it.
   The name is a full hierarchical name such as ``tb.dut.u_sync.ff0``. This
-  is the usual treatment for the first stage of a synchronizer. The
-  argument can be repeated.
+  is the usual treatment for the first stage of a synchronizer. An escaped
+  name can be written as in Verilog, with the backslash and the blank after it,
+  or without the two. The argument can be repeated. A name that is not in the
+  design gives a warning.
 
 * +tchk_off_file=<file>
 
   Read instance names for ``+tchk_off`` from a file, one per line. Blank
-  lines and text after a ``#`` are ignored.
+  lines are ignored, and so is text after a ``#`` at the start of a line or
+  after a blank.
 
 Environment Variables
 ---------------------

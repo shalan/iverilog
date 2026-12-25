@@ -173,21 +173,27 @@ These flags affect the general behavior of the compiler.
     terminal delays that make every limit nonnegative: a negative HOLD or
     REMOVAL delays the data event, a negative SETUP or RECOVERY the reference
     event. A legal data change inside a negative HOLD region therefore
-    leaves the old value in a cell that uses the delayed nets.
+    leaves the old value in a cell that uses the delayed nets, and data that
+    changes exactly at a limit does not violate and is sampled as the limits
+    say. A check with two zero limits never reports, but its terminals stay
+    aligned if the other checks allow it.
 
     The delays are recomputed when a limit changes and take effect at the
     next terminal event, so the order of SDF entries, separate SETUP and HOLD
     entries, and the time of the ``$sdf_annotate`` call do not matter. A
     negative limit that cannot be met together with the other limits on its
     terminals (the two limits of a check must sum to at least two simulation
-    ticks) is replaced by zero with a run-time warning. Violation messages
+    ticks) is replaced by zero with a run-time warning, one for all bits of a
+    vector terminal. Violation messages
     give the time of the closing event and the interval at the cell
     terminals, and the limit as declared or annotated. Scaled-real VPI reads
     return the signed limits; unsigned tick reads return zero for a
     negative limit.
 
     Standalone checks have no delayed terminals and require nonnegative HDL
-    limits. If a negative SDF limit matches a ``$setup``, ``$hold``,
+    limits. They measure the events at the cell terminals. If one of these is
+    delayed for a ``$setuphold`` or ``$recrem``, the violation is reported at
+    once and the notifier toggles when the event has reached the cell. If a negative SDF limit matches a ``$setup``, ``$hold``,
     ``$recovery`` or ``$removal`` check, the annotator reports an SDF error and
     sets the limit to zero. For WIDTH and PERIOD, it reports an SDF error
     and retains the previous limit. An unmatched SDF timing check reports
@@ -197,7 +203,8 @@ These flags affect the general behavior of the compiler.
     or a constant part select of one (IEEE 1364-2005 15.6). Each bit is
     checked on its own, and each bit of one vector terminal against each bit
     of the other. Bits that violate in the same time step give one message
-    and one notifier toggle. A delayed terminal of ``$setuphold`` or
+    and one notifier toggle. For the skew checks a change of any bits of a
+    vector is one event of the vector. A delayed terminal of ``$setuphold`` or
     ``$recrem`` whose event is a vector must be a vector of the same width.
     An SDF port without an index sets the limit for every bit, and a port
     with an index (``d[3]``) for that bit only.
@@ -208,7 +215,11 @@ These flags affect the general behavior of the compiler.
     ``$timeskew`` and ``$fullskew`` are timer based unless the event based
     flag is set: the violation is reported when the limit runs out, not at
     the late event. Events on both terminals in one time step never
-    violate. ``$nochange`` needs an edge on its reference event, and its
+    violate. A running timer keeps a simulation without ``$finish`` alive
+    until the limit runs out. These four checks accept a scalar signal, or a
+    comparison of one with a constant bit, as the ``&&&`` condition of an
+    event. With another condition or an edge descriptor list the check is
+    ignored with a warning. ``$nochange`` needs an edge on its reference event, and its
     offsets may be negative. SDF SKEW entries annotate ``$skew`` and
     ``$timeskew``, BIDIRECTSKEW ``$fullskew``, and NOCHANGE ``$nochange``.
 

@@ -154,9 +154,15 @@ to print information about the annotation.
 This is shorthand for \-sdf\-info \-sdf\-warn.
 
 .TP 8
+.B -sdf-summary
+Print one line for every SDF annotation file with the number of cells it
+named and of the delays and timing check limits it set.
+
+.TP 8
 .B +notimingchecks
 Turn off all specify timing checks. No violation is reported and no
-notifier is toggled. Path delays are not affected.
+notifier is toggled. Path delays are not affected, and neither are the
+delayed terminals of $setuphold and $recrem.
 
 .TP 8
 .B +no_notifier
@@ -166,12 +172,13 @@ a violation does not turn cell outputs to X.
 .TP 8
 .B +tchk_off=\fIscope\fP
 Turn off the timing checks in the instance with this full hierarchical
-name and in everything below it. This argument can be repeated.
+name and in everything below it. This argument can be repeated. A name
+that is not in the design gives a warning.
 
 .TP 8
 .B +tchk_off_file=\fIfile\fP
 Read instance names for \fB+tchk_off\fP from a file, one per line.
-Text after a # is a comment.
+Text after a # at the start of a line or after a blank is a comment.
 
 .TP 8
 .B -compatible
