@@ -189,7 +189,8 @@ The delay entries of an SDF file are annotated as follows.
 * ABSOLUTE and INCREMENT
 
   An INCREMENT value is added to the delay the object has at that point. A
-  sum below zero is used as zero.
+  sum below zero acts as no delay. It still counts for later increments, and
+  so do fractions of the time precision: 10, then -20, then 50 is 40.
 
 * PATHPULSE, PATHPULSEPERCENT and ``((delay) (r-limit) (e-limit))``
 

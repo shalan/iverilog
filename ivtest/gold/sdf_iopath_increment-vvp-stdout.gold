@@ -1,0 +1,2 @@
+SDF WARNING: ivltests/sdf_iopath_increment.sdf:26: IOPATH a -> y in tb.range is outside the simulation time range; delays unchanged.
+PASSED

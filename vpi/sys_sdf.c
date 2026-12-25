@@ -104,9 +104,9 @@ static double sdf_delay_scale(vpiHandle scope)
       return sdf_timescale / pow(10.0, (double)unit);
 }
 
-/* Round a delay in module units to the local precision, then scale it
-   to simulation ticks. A null result only checks the range. */
-static bool sdf_effective_delay_ticks(double value, vpiHandle scope, s_vpi_time *result)
+/* Check that a delay in module units fits in simulation ticks, after it is
+   rounded to the local precision. */
+static bool sdf_delay_fits(double value, vpiHandle scope)
 {
       if (!isfinite(value)) return false;
       if (value < 0.0) value = 0.0;
@@ -120,11 +120,6 @@ static bool sdf_effective_delay_ticks(double value, vpiHandle scope, s_vpi_time 
       for (int idx = 0; idx < shift; idx += 1) {
             if (ticks > (~(PLI_UINT64)0) / 10) return false;
             ticks *= 10;
-      }
-      if (result) {
-            result->type = vpiSimTime;
-            result->high = ticks >> 32;
-            result->low = (PLI_UINT32)ticks;
       }
       return true;
 }
@@ -593,7 +588,7 @@ static bool sdf_fill_interconnect(vpiHandle scope, s_vpi_time *values,
             if (sdf_flag_inform)
                   vpi_printf("SDF INFO: %s:%d: Putting delay: %f for index %d\n",
                              sdf_fname, lineno, value, idx);
-            if (increment && !sdf_effective_delay_ticks(value, scope, NULL)) {
+            if (increment && !sdf_delay_fits(value, scope)) {
                   vpi_printf("SDF WARNING: %s:%d: INTERCONNECT increment "
                              "is outside the simulation time range; delays unchanged.\n",
                              sdf_fname, lineno);
@@ -881,12 +876,11 @@ static bool sdf_put_path_delays(vpiHandle path,
 {
       const bool increment = sdf_increment;
       const double scale = sdf_delay_scale(sdf_cur_cell);
-      const double tick = pow(10.0, vpi_get(vpiTimePrecision, 0)
-                                    - vpi_get(vpiTimeUnit, sdf_cur_cell));
 	/* The delays, the reject limits and the error limits. A limit of
 	   infinity stands for the default. */
       struct sdf_delval_list_s part[3], tmp;
       bool has_value = false, has_limit = false, needs_old = increment;
+      bool keep[12][3] = {{false}};
       s_vpi_delay delays;
       struct t_vpi_time da[36];
 
@@ -915,7 +909,7 @@ static bool sdf_put_path_delays(vpiHandle path,
       memset(da, 0, sizeof da);
       delays.da = da;
       delays.no_of_delays = 12;
-      delays.time_type = vpiSimTime;
+      delays.time_type = vpiScaledRealTime;
       delays.mtm_flag = 0;
       delays.append_flag = 0;
       delays.pulsere_flag = 1;
@@ -927,22 +921,25 @@ static bool sdf_put_path_delays(vpiHandle path,
 	    for (int which = 0; which < 3; which += 1) {
 		  struct t_vpi_time*cur = da + 3*idx + which;
 		  const struct sdf_delay_s*val = &part[which].val[idx];
-		  cur->type = vpiSimTime;
+		  cur->type = vpiScaledRealTime;
 		  if (!val->defined) {
-			  /* Suppressing a limit keeps it, also as a default
-			     that follows the delay. */
-			if (which > 0) cur->type = vpiSuppressTime;
+			  /* Without a value a limit stays, also as a default
+			     that follows the delay. The block below may still
+			     need the old value. */
+			keep[idx][which] = which > 0;
 			continue;
 		  }
 		  if (isinf(val->value)) {
 			  /* A limit above the delay acts as the delay. */
-			cur->high = cur->low = 0xffffffff;
+			cur->real = INFINITY;
 			continue;
 		  }
+		    /* The path keeps negative values and fractions of a tick
+		       for later increments. */
 		  double value = val->value * scale;
-		  if (increment) value += tick * (4294967296.0 * cur->high + cur->low);
-		  if (!sdf_effective_delay_ticks(value, sdf_cur_cell, cur))
-			return false;
+		  if (increment) value += cur->real;
+		  if (!sdf_delay_fits(value, sdf_cur_cell)) return false;
+		  cur->real = value;
 	    }
       }
       if (percent && has_limit)
@@ -963,13 +960,14 @@ static bool sdf_put_path_delays(vpiHandle path,
 		  struct t_vpi_time*cur = da + 3*(6+idx) + which;
 		  const struct sdf_delay_s*given = from->val[left].defined
 		                 ? &from->val[left] : &from->val[right];
-		  const bool less = a->high < b->high
-		                 || (a->high == b->high && a->low < b->low);
-		  if (isinf(given->value)) cur->high = cur->low = 0xffffffff;
-		  else *cur = less == x_use_max[idx] ? *b : *a;
-		  cur->type = vpiSimTime;
+		  if (isinf(given->value)) cur->real = INFINITY;
+		  else *cur = (a->real < b->real) == x_use_max[idx] ? *b : *a;
+		  keep[6+idx][which] = false;
 	    }
       }
+      for (int idx = 0; idx < 12; idx += 1)
+	    for (int which = 1; which < 3; which += 1)
+		  if (keep[idx][which]) da[3*idx + which].real = NAN;
 
       vpi_put_delays(path, &delays);
       sdf_total.paths += 1;
