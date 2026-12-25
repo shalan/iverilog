@@ -14,6 +14,10 @@ link_design $::env(FLOW_TOP)
 if { [flow_env FLOW_SDC] ne "" } {
   read_sdc $::env(FLOW_SDC)
 } else {
+  if { [llength [get_ports -quiet $::env(FLOW_CLOCK)]] == 0 } {
+    puts "Error: $::env(FLOW_TOP) has no port $::env(FLOW_CLOCK); set CLOCK or SDC"
+    exit 1
+  }
   create_clock -name $::env(FLOW_CLOCK) -period $::env(FLOW_PERIOD) \
       [get_ports $::env(FLOW_CLOCK)]
 }

@@ -20,9 +20,12 @@ of the other half. Nothing in the file says which entry is which, so a
 simulator cannot repair this by itself. (`vvp` prints a warning when it
 reads such a file.) In `sky130_fd_sc_hd` this affects `xor2`, `xnor2`,
 `xor3`, `xnor3`, `ha`, `fa`, `fah`, `fahcin`, `fahcon`, `mux2`, `mux2i` and
-`mux4`: 67 pin pairs in 31 cells. OpenSTA also leaves out the disable arc
+`mux4`: 67 pin pairs in 31 cells. OpenSTA 3.1 also leaves out the disable arc
 of tristate cells (`ebufn`, `einvn`, `einvp`), so they turn off with their
-turn-on delay.
+turn-on delay. We reported this ([OpenSTA#596][596]), and it is fixed since
+11 December 2026: the version after it, 3.2, writes the turn-off delays.
+
+[596]: https://github.com/parallaxsw/OpenSTA/issues/596
 
 There are two ways to fix it. The first is done once per library and is the
 one to prefer; the second works on an SDF file that already exists.
@@ -51,13 +54,23 @@ writes the conditions itself:
     (COND !B
      (IOPATH A X (0.394::0.394) (0.281::0.281)))
 
-Because the tables are copied, static timing results do not change. Pin
-pairs the script cannot resolve are left as they were and listed, and the
-exit status is then 1.
+Because the tables are copied, static timing results do not change. Arcs
+that have an `sdf_cond` already are not touched. Pin pairs the script cannot
+resolve are left as they were and listed, and the exit status is then 1.
+Among them are cells with a specify path the script does not understand,
+arcs with several related pins, and arcs with a `when` but no `sdf_cond`.
 
-This does not add the disable delays of tristate cells, which OpenSTA does
+This does not add the disable delays of tristate cells, which OpenSTA 3.1 does
 not write whatever the liberty file says. Use fix 2 on the SDF file for
-those; it leaves the entries that already have a condition alone.
+those; it leaves the entries that already have a condition alone. With OpenSTA
+3.2 this step is optional. That version writes
+
+    (IOPATH TE_B Z () () (0.076::0.076) (0.412::0.412) (0.021::0.021) (0.251::0.251))
+
+where the first two values, 0 to 1 and 1 to 0, are empty. The output of such a
+cell turns on and off at the right times, but goes to X without a delay when
+its enable becomes unknown. The script fills the two values in, and the result
+is then the same file from either version.
 
 ## Fix 2: rewriting the SDF file
 
@@ -76,8 +89,9 @@ those; it leaves the entries that already have a condition alone.
 
        sdf_split_arcs.py design.sdf design.arcs sky130_fd_sc_hd.v -o fixed.sdf
 
-   The enable pin of a tristate cell gets the six-value form of the IOPATH,
-   with the disable delays (`--keep-tristate` leaves it alone).
+   The enable pin of a tristate cell gets the six-value form of the IOPATH
+   with the disable delays, all six filled in (`--keep-tristate` leaves it
+   alone).
 
 The script prints how many pin pairs it found and split. Anything it cannot
 resolve is left as it was and listed, and the exit status is then 1.
@@ -142,8 +156,9 @@ Both fixes give the same delays for every arc the testbench prints.
   the files have not been tried with other simulators.
 - For fix 2 the SDF file must be laid out the way OpenSTA writes it, one
   entry per line, and the arc list must come from the same OpenSTA run.
-- For fix 1 the opening brace of a liberty group must be on the line of the
-  group's name, as liberty files are normally written.
-- Tried with OpenSTA 3.1.0 and `sky130_fd_sc_hd` only: all 18 liberty files
-  of that library, the same 67 pin pairs in each.
+- The scripts keep every byte of their input that they do not change, whatever
+  its encoding and line ends.
+- Tried with OpenSTA 3.1.0 and 3.2.0 (its `master` of 24 December 2026), and
+  with `sky130_fd_sc_hd` only: all 18 liberty files of that library, the same
+  67 pin pairs in each.
 - The scripts need Python 3 and nothing outside its standard library.

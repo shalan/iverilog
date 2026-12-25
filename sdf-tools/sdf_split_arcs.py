@@ -19,9 +19,11 @@ and replaces every repeated IOPATH with one "(COND <condition> (IOPATH ...))"
 per Verilog path of the same polarity. The entries are matched to the arcs
 by their delay values, not by their order.
 
-The disable arc of a tristate cell, which OpenSTA leaves out, is added by
+The disable arc of a tristate cell, which OpenSTA 3.1 leaves out, is added by
 turning the two-value IOPATH of the enable pin into the six-value form
-(01 10 0z z1 1z z0). Skip that with --keep-tristate.
+(01 10 0z z1 1z z0). OpenSTA 3.2 writes that form itself, with the first two
+values empty. A simulator uses them for the delays to X, so they are filled in
+with the turn-on delays. Skip both with --keep-tristate.
 
 Anything the script cannot resolve is left as it was and reported.
 
@@ -42,43 +44,112 @@ from collections import defaultdict
 POLARITY = {"positive_unate": "+", "negative_unate": "-"}
 
 
+class Models(dict):
+    """module name -> {(source, destination): [(polarity, condition or None)]}
+
+    unparsed holds the modules with a specify path this script does not
+    understand, so their lists of paths are not complete.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.unparsed = set()
+
+
+# Files are read as latin-1, which accepts and keeps every byte.
+def read_text(name):
+    with open(name, encoding="latin-1", newline="") as fd:
+        return fd.read()
+
+
+COMMENT_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/', re.S)
+MODULE_RE = re.compile(r"^\s*(?:macro)?module\s+(?:([\w$]+)|\\(\S+))", re.M)
+
+
 def read_models(files):
-    """module name -> {(source, destination): [(polarity, condition or None)]}"""
-    models = {}
-    module_re = re.compile(r"^\s*module\s+([\w$]+|\\\S+)", re.M)
-    path_re = re.compile(
-        r"(?:if\s*\((?P<cond>.*)\)\s*)?"          # if (<condition>)
-        r"\(\s*(?:(?:posedge|negedge)\s+)?(?P<src>[\w$]+)\s*"
-        r"(?P<pol>[+-]?)\s*[=*]>\s*\(?\s*(?P<dst>[\w$]+)[^=]*\)\s*=")
+    """The specify paths of every module in the Verilog files."""
+    models = Models()
     for name in files:
-        with open(name, encoding="utf-8", errors="replace") as fd:
-            text = fd.read()
         # comments would confuse the statement split below
-        text = re.sub(r"//[^\n]*", "", text)
-        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-        starts = [(m.start(), m.group(1)) for m in module_re.finditer(text)]
+        text = COMMENT_RE.sub(
+            lambda m: m.group(0) if m.group(0)[0] == '"' else " ", read_text(name))
+        starts = [(m.start(), m.group(1) or m.group(2)) for m in MODULE_RE.finditer(text)]
         for index, (start, module) in enumerate(starts):
             end = starts[index + 1][0] if index + 1 < len(starts) else len(text)
             body = text[start:end]
             paths = defaultdict(list)
+            unparsed = False
             for block in re.findall(r"\bspecify\b(.*?)\bendspecify\b", body, re.S):
+                # compiler directives take a whole line and no semicolon
+                block = re.sub(r"^\s*`[^\n]*", "", block, flags=re.M)
                 for statement in block.split(";"):
                     statement = " ".join(statement.split())
-                    if statement.startswith("ifnone"):
+                    if not re.search(r"[=*]>", statement):
                         continue
-                    m = path_re.match(statement)
-                    if not m:
+                    if statement.startswith(("ifnone", "$")):
                         continue
-                    cond = m.group("cond")
-                    if cond is not None:
-                        cond = strip_parens(cond.strip())
-                    paths[(m.group("src"), m.group("dst"))].append(
-                        (m.group("pol"), cond))
+                    path = parse_path(statement)
+                    if path is None:
+                        unparsed = True
+                        continue
+                    sources, polarity, destinations, cond = path
+                    for pair in itertools.product(sources, destinations):
+                        # both branches of an ifdef may declare the path
+                        if (polarity, cond) not in paths[pair]:
+                            paths[pair].append((polarity, cond))
             # A library file often defines a cell several times under
             # ifdefs. Keep the definition that has specify paths.
-            if paths or module not in models:
+            if paths or unparsed or module not in models:
                 models[module] = dict(paths)
+                models.unparsed.discard(module)
+                if unparsed:
+                    models.unparsed.add(module)
     return models
+
+
+def closing_paren(text, start):
+    """Position of the parenthesis that closes the one at text[start]."""
+    depth = 0
+    for at in range(start, len(text)):
+        depth += (text[at] == "(") - (text[at] == ")")
+        if depth == 0:
+            return at
+    return -1
+
+
+def parse_path(statement):
+    """(sources, polarity, destinations, condition or None) of a path, or None.
+
+    The statement is "[if (condition)] (A, B +=> X) = delays" with an
+    optional edge and an optional "(X +: data)" as destination.
+    """
+    cond = None
+    m = re.match(r"if\s*\(", statement)
+    if m:
+        end = closing_paren(statement, m.end() - 1)
+        if end < 0:
+            return None
+        cond = strip_parens(statement[m.end():end].strip())
+        statement = statement[end + 1:].lstrip()
+    if not statement.startswith("("):
+        return None
+    end = closing_paren(statement, 0)
+    if end < 0 or not statement[end + 1:].lstrip().startswith("="):
+        return None
+    m = re.fullmatch(r"(?:(?:posedge|negedge|edge)\s+)?([^=*+-]*?)\s*([+-]?)\s*[=*]>\s*(.*)",
+                     statement[1:end].strip())
+    if not m:
+        return None
+    target = m.group(3).strip()
+    data = re.fullmatch(r"\(((?:[^:\[]|\[[^\]]*\])*?)\s*[+-]?\s*:.*\)", target)
+    if data:
+        target = data.group(1)
+    names = []
+    for group in (m.group(1), strip_parens(target)):
+        names.append(["".join(name.split()) for name in group.split(",")])
+        if not all(re.fullmatch(r"[\w$]+(\[[\w:]+\])?", name) for name in names[-1]):
+            return None
+    return names[0], m.group(2), names[1], cond
 
 
 def strip_parens(text):
@@ -97,22 +168,21 @@ def strip_parens(text):
 def read_arcs(name):
     """(instance, source, destination) -> [(role, sense, rise (min, max), fall (min, max))]"""
     arcs = defaultdict(list)
-    with open(name, encoding="utf-8") as fd:
-        for line in fd:
-            fields = line.split()
-            if not fields or fields[0].startswith("#"):
-                continue
-            if len(fields) != 9:
-                sys.exit(f"{name}: unexpected line: {line.rstrip()}")
-            inst, src, dst, role, sense = fields[:5]
-            values = [float(v) for v in fields[5:]]
-            arcs[(unescape(inst), src, dst)].append(
-                (role, sense, (values[0], values[1]), (values[2], values[3])))
+    for line in read_text(name).splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if len(fields) != 9:
+            sys.exit(f"{name}: unexpected line: {line.rstrip()}")
+        inst, src, dst, role, sense = fields[:5]
+        values = [float(v) for v in fields[5:]]
+        arcs[(unescape(inst), src, dst)].append(
+            (role, sense, (values[0], values[1]), (values[2], values[3])))
     return arcs
 
 
 def unescape(name):
-    return name.replace("\\", "")
+    return re.sub(r"\\(.)", r"\1", name)
 
 
 TRIPLE_RE = re.compile(r"\(\s*([^()]*?)\s*\)")
@@ -187,8 +257,7 @@ def main():
 
     models = read_models(args.verilog)
     arcs = read_arcs(args.arcs)
-    with open(args.sdf, encoding="utf-8") as fd:
-        lines = fd.read().split("\n")
+    lines = read_text(args.sdf).split("\n")
 
     scale = 1e-9
     for line in lines[:40]:
@@ -221,7 +290,8 @@ def main():
         text = "\n".join(cell)
         m = re.search(r'\(CELLTYPE\s+"([^"]+)"\s*\)', text)
         celltype = m.group(1) if m else None
-        m = re.search(r"\(INSTANCE\s*([^)]*)\)", text)
+        # parentheses that belong to the name are escaped
+        m = re.search(r"\(INSTANCE\s*((?:\\.|[^)\\])*)\)", text)
         instance = unescape(m.group(1).strip()) if m else ""
         model = models.get(celltype, {})
 
@@ -247,13 +317,16 @@ def main():
                     problems["tristate entry not understood"].append(where)
                 else:
                     replace[numbers[0]] = [new]
-                    counts["tristate disable delays added"] += 1
+                    counts["tristate enable pins completed"] += 1
                 continue
             if len(numbers) < 2:
                 continue
             counts["repeated pin pairs"] += 1
             if len(known) < len(numbers):
                 problems["no arc senses for the instance"].append(where)
+                continue
+            if celltype in models.unparsed:
+                problems["Verilog path not understood"].append(where)
                 continue
             declared = model.get((src, dst))
             if not declared:
@@ -290,11 +363,11 @@ def main():
         for number, cline in enumerate(cell):
             out.extend(replace.get(number, [cline]))
 
-    with open(args.output, "w", encoding="utf-8") as fd:
+    with open(args.output, "w", encoding="latin-1", newline="") as fd:
         fd.write("\n".join(out))
 
     for key in ("repeated pin pairs", "repeated pin pairs split",
-                "tristate disable delays added"):
+                "tristate enable pins completed"):
         print(f"{counts[key]:6d} {key}")
     for reason, places in problems.items():
         print(f"{len(places):6d} left unchanged: {reason}")
@@ -304,9 +377,16 @@ def main():
 
 
 def tristate_entry(line, iopath_re, tristate, scale, tolerance):
-    """(IOPATH TE Z (z1) (z0)) -> (IOPATH TE Z (z1) (z0) (0z) (z1) (1z) (z0))"""
+    """(IOPATH TE Z (z1) (z0)) -> (IOPATH TE Z (z1) (z0) (0z) (z1) (1z) (z0))
+
+    or, from later versions of OpenSTA, () () (0z) (z1) (1z) (z0) -> the same.
+    """
     m = iopath_re.match(line)
     values = TRIPLE_RE.findall(m.group(4))
+    if len(values) == 6 and not values[0] and not values[1]:
+        values[0], values[1] = values[3], values[5]
+        return (f"{m.group(1)}(IOPATH {m.group(2)} {m.group(3)} "
+                + " ".join(f"({v})" for v in values) + ")")
     disable = [a for a in tristate if a[0] == "tristate_disable"]
     enable = [a for a in tristate if a[0] == "tristate_enable"]
     if len(values) != 2 or len(disable) != 1 or len(enable) != 1:

@@ -34,11 +34,9 @@ Options for a result in the style of the other SkyWater sky130 libraries
                   statements of the timing group, instead of at its top
     --no-comment  do not add the comment line at the top of the file
 
- Pin pairs the script cannot resolve are left as
-they were and reported, and the exit status is then 1.
-
-A group's opening brace is expected on the line of the group's name, as
-liberty files are normally written.
+Pin pairs the script cannot resolve are left as they were and reported,
+and the exit status is then 1. Arcs that have a "when" or an "sdf_cond"
+already are not touched.
 
 Distributed under the terms of the GNU General Public License, version 2
 or later, like the rest of this source tree (see COPYING).
@@ -50,19 +48,24 @@ import re
 import sys
 from collections import defaultdict
 
-from sdf_split_arcs import read_models
+from sdf_split_arcs import read_models, read_text
 
 SENSE = {"positive_unate": "+", "negative_unate": "-"}
 
 # strings (tables continue over lines with a backslash), comments, braces
 TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|/\*.*?\*/|[{}]', re.S)
-HEADER_RE = re.compile(r'\s*([\w$]+)\s*\(\s*"?([^")]*?)"?\s*\)\s*$')
+HEADER_RE = re.compile(r'([\w$]+)\s*\(\s*"?([^()"]*?)"?\s*\)\s*$')
 STATEMENT_RE = re.compile(r'^[ \t]*([\w$]+)[ \t]*:', re.M)
+# strings and comments come first, so that nothing inside them is a match
+ATTRIBUTE_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*"|/\*.*?\*/|([\w$]+)\s*:\s*("(?:[^"\\]|\\.)*"|[^;\n}]*)', re.S)
+PINS = ("pin", "bus", "bundle")
 
 
-def attribute(text, name):
-    m = re.search(r'^\s*%s\s*:\s*"?([^";]*?)"?\s*;' % name, text, re.M)
-    return m.group(1).strip() if m else None
+def attributes(text):
+    """name -> value of the attributes of a group without nested groups."""
+    return {m.group(1): m.group(2).strip().strip('"').strip()
+            for m in ATTRIBUTE_RE.finditer(text) if m.group(1)}
 
 
 def find_timing_groups(text):
@@ -74,23 +77,30 @@ def find_timing_groups(text):
     and nested groups in file order, as (name, start of its line).
     """
     found = []
-    stack = []          # [kind, name, line start, [spans of nested groups]]
+    stack = []          # [kind, name, start, [spans of nested groups]]
+    after = 0           # position after the last brace or comment
     for m in TOKEN_RE.finditer(text):
         token = m.group(0)
         if token == "{":
-            line_start = text.rfind("\n", 0, m.start()) + 1
-            header = HEADER_RE.match(text, line_start, m.start())
-            kind, name = (header.group(1), header.group(2)) if header else ("", "")
-            stack.append([kind, name, line_start, []])
+            header = HEADER_RE.search(text, after, m.start())
+            if header:
+                kind, name, start = header.group(1), header.group(2), header.start()
+                line_start = text.rfind("\n", 0, start) + 1
+                if not text[line_start:start].strip():
+                    start = line_start
+            else:
+                kind, name, start = "", "", m.start()
+            stack.append([kind, name, start, []])
+            after = m.end()
         elif token == "}":
             if not stack:
                 sys.exit("unbalanced braces in the liberty file")
             kind, name, start, nested = stack.pop()
-            end = m.end()
+            end = after = m.end()
             if stack:
                 stack[-1][3].append((start, end, kind))
-            if (kind == "timing" and len(stack) >= 2 and stack[-1][0] == "pin"
-                    and stack[-2][0] == "cell"):
+            cell = next((g[1] for g in reversed(stack) if g[0] == "cell"), None)
+            if kind == "timing" and cell is not None and stack[-1][0] in PINS:
                 # the group's own attributes: its text without nested groups
                 own, at = [], start
                 statements = []
@@ -102,11 +112,10 @@ def find_timing_groups(text):
                     if name is not None:
                         statements.append((name, a))
                     at = b
-                own = "".join(own)
-                attrs = {key: attribute(own, key) for key in
-                         ("related_pin", "timing_sense", "timing_type", "when")}
-                found.append((stack[-2][1], stack[-1][1], start, end, attrs,
-                              statements))
+                found.append((cell, stack[-1][1], start, end,
+                              attributes("\n".join(own)), statements))
+        elif token[0] == "/":
+            after = m.end()
     if stack:
         sys.exit("unbalanced braces in the liberty file")
     return found
@@ -114,8 +123,10 @@ def find_timing_groups(text):
 
 def liberty_condition(cond):
     """A Verilog path condition as a liberty boolean expression, or None."""
-    text = re.sub(r"([\w$]+)\s*===?\s*1'b1", r"\1", cond)
-    text = re.sub(r"([\w$]+)\s*===?\s*1'b0", r"!\1", text)
+    # A == 1'b1 and A !== 0 are A; A === 1'b0 and A != 1 are !A
+    text = re.sub(r"([\w$]+)\s*([=!])==?\s*(?:1'[bB])?([01])\b(?!')",
+                  lambda m: ("" if (m.group(2) == "=") == (m.group(3) == "1")
+                             else "!") + m.group(1), cond)
     text = text.replace("&&", "&").replace("||", "|").replace("~", "!")
     if not re.fullmatch(r"[\w$!&|() ]+", text):
         return None
@@ -148,9 +159,9 @@ def with_attributes(text, start, end, statements, new, in_order):
     if not in_order:
         brace = group.index("{") + 1
         # indentation of the group's first attribute
-        m = re.match(r"[ \t]*\n([ \t]*)", group[brace:])
-        indent = m.group(1) if m else " "
-        lines = "".join(f'\n{indent}{name} : "{value}";' for name, value in new)
+        m = re.match(r"[ \t]*(\r?\n)([ \t]*)", group[brace:])
+        newline, indent = m.groups() if m else ("\n", " ")
+        lines = "".join(f'{newline}{indent}{name} : "{value}";' for name, value in new)
         return group[:brace] + lines + group[brace:]
     # only the group's own statements; skip its own header line
     statements = [(name, at - start) for name, at in statements if at > start]
@@ -175,14 +186,32 @@ def with_attributes(text, start, end, statements, new, in_order):
 
 def add_conditions(text, models, counts, problems, parens=False, in_order=False):
     groups = defaultdict(list)       # (cell, pin, related pin) -> [group]
+    lists = set()                    # start of the groups with several pins
+    only_when = defaultdict(int)     # (cell, pin, related pin) -> groups
     for cell, pin, start, end, attrs, statements in find_timing_groups(text):
-        related = attrs["related_pin"]
-        if related is None or " " in related or attrs["when"] is not None:
+        counts["timing groups"] += 1
+        if "sdf_cond" in attrs:
             continue
-        if attrs["timing_type"] not in (None, "combinational"):
+        if attrs.get("timing_type", "combinational") != "combinational":
             continue
-        groups[(cell, pin, related)].append((start, end, attrs["timing_sense"],
-                                             statements))
+        if "when" in attrs:
+            # the timing analyzer does not write these to SDF as COND
+            only_when[(cell, pin, attrs.get("related_pin"))] += 1
+            continue
+        related = attrs.get("related_pin", attrs.get("related_bus_pins"))
+        if not related:
+            problems["timing group without a related pin"].append(f"{cell} {pin}")
+            continue
+        if len(related.split()) > 1:
+            lists.add(start)
+        for source in related.split():
+            groups[(cell, pin, source)].append((start, end, attrs.get("timing_sense"),
+                                                statements))
+
+    for (cell, pin, related), count in only_when.items():
+        if count + len(groups.get((cell, pin, related), ())) > 1:
+            problems["arcs with a when but no sdf_cond"].append(
+                f"{cell} {related} -> {pin}")
 
     edits = []                       # (start, end, new text)
     cells = set()
@@ -194,6 +223,12 @@ def add_conditions(text, models, counts, problems, parens=False, in_order=False)
         senses = [SENSE.get(arc[2]) for arc in arcs]
         if len(arcs) != 2 or sorted(senses, key=str) != ["+", "-"]:
             problems["arcs are not one positive and one negative"].append(where)
+            continue
+        if any(arc[0] in lists for arc in arcs):
+            problems["an arc has several related pins"].append(where)
+            continue
+        if cell in models.unparsed:
+            problems["Verilog path not understood"].append(where)
             continue
         declared = models.get(cell, {}).get((related, pin))
         if not declared:
@@ -260,13 +295,14 @@ def main():
         target = os.path.join(args.output, os.path.basename(name))
         if os.path.exists(target) and os.path.samefile(name, target):
             sys.exit(f"{name}: the output folder is the folder of the input file")
-        with open(name, encoding="utf-8", errors="replace") as fd:
-            text = fd.read()
+        text = read_text(name)
         counts = defaultdict(int)
         problems = defaultdict(list)
         text = add_conditions(text, models, counts, problems,
                               args.parens, args.sorted)
-        with open(target, "w", encoding="utf-8") as fd:
+        if not counts["timing groups"]:
+            problems["no timing groups found"].append(name)
+        with open(target, "w", encoding="latin-1", newline="") as fd:
             if not args.no_comment:
                 fd.write("/* when and sdf_cond added to arcs that differ only "
                          "in their sense, by lib_add_sdf_cond.py */\n")

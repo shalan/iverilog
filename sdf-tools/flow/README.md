@@ -19,16 +19,18 @@ and `vvp` built from this source tree, first on `PATH` or named with
 1. `../lib_add_sdf_cond.py` writes a copy of the liberty file with
    conditions on the arcs that differ only in their sense. Done once and
    kept in `build/lib`.
-2. yosys synthesizes the RTL. The top module of the netlist is named
-   `<TOP>_gl`, so the RTL and the netlist can sit in one testbench.
+2. yosys synthesizes the RTL and flattens its hierarchy. The one module of
+   the netlist is named `<TOP>_gl`, so the RTL and the netlist can sit in one
+   testbench.
 3. OpenSTA reads the new liberty file and writes the SDF file.
 4. `../sdf_split_arcs.py` adds the turn-off delays of tristate cells, which
-   OpenSTA does not write.
+   OpenSTA 3.1 does not write, and fills in the values that 3.2 leaves empty.
 5. `iverilog` and `vvp` simulate the testbench with the SDF file
    (`-gspecify -ginterconnect -Tmax`).
-6. The log is checked. The run fails if there is a timing violation or an
-   SDF error, if the testbench does not print its pass line, or if `vvp`
-   ends with an error.
+6. `check_log.sh` checks the log. The run fails if there is a timing
+   violation or an SDF error, if no delays were annotated (a testbench that
+   does not call `$sdf_annotate`, or names another file), if the testbench
+   does not print its pass line, or if `vvp` ends with an error.
 
 Before every simulation the simulator itself is tested with `simcheck.v`: a
 flop model with the kind of `$setuphold` a cell library declares must turn
@@ -36,7 +38,8 @@ its output to X on a violation. A simulator that skips such checks would
 run the design without complaint and check nothing, so the flow stops
 there instead.
 
-Only the steps whose inputs changed are run again. The simulation always
+Only the steps whose input files or settings changed are run again: another
+`CORNER`, `SDC` file or `PERIOD` makes a new SDF file. The simulation always
 runs.
 
 ## The example
@@ -50,13 +53,15 @@ random cycles and compares their outputs at every clock edge.
     period=2.90 ns, 2000 cycles, 0 mismatches against RTL
     TEST PASSED
     design/tb.v:36: $finish called at 5805800 (1ps)
-    timing violations: 0, SDF errors: 0, SDF warnings: 0, pass line: 1  (log: build/sim.log)
+    SDF SUMMARY: build/dut_gl.sdf: 105 cells, 446 path delays, 234 timing checks and 300 wire delays annotated in tb.gl.
+    timing violations: 0, timing check warnings: 0, SDF errors: 0, SDF warnings: 0, pass line: 1  (log: build/sim.log)
     PASSED
 
     $ make PERIOD=2.6
     Timing violation: $setuphold setup at 206.7 (module units), interval=0.073 limit=0.083, ...sky130_fd_sc_hd.v:47295, scope=tb.gl._156_
     ...
-    timing violations: 10, SDF errors: 0, SDF warnings: 0, pass line: 0  (log: build/sim.log)
+    timing violations: 10, timing check warnings: 0, SDF errors: 0, SDF warnings: 0, pass line: 0  (log: build/sim.log)
+    error: the testbench did not print "TEST PASSED"
     FAILED
 
 `make sta PERIOD=2.6` shows the same from the static side: a worst setup
@@ -94,7 +99,8 @@ file names are then relative to the folder `make` runs in.
 
 ## Limits
 
-- Tried with `sky130_fd_sc_hd`, yosys 0.68, OpenSTA 3.1.0, and on macOS only.
+- Tried with `sky130_fd_sc_hd`, yosys 0.68, OpenSTA 3.1.0 and 3.2.0, and on
+  macOS only.
 - One clock, unless an `SDC` file is given. The SDF delays do not depend on
   the clock period; `PERIOD` sets the testbench's clock and the constraint
   of `make sta`.
