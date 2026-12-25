@@ -4,21 +4,26 @@ An open-source flow can take a design from RTL to layout: yosys synthesizes it, 
 
 [shalan/iverilog](https://github.com/shalan/iverilog) is a fork of Icarus Verilog that makes this simulation work for standard-cell netlists. It was developed and tested against the SkyWater sky130 library (`sky130_fd_sc_hd`) with SDF files from OpenSTA. This post explains what was missing, shows four examples, and lists what the fork does not do yet.
 
+*Updated on 25 December 2026: the fork now includes the original project's changes up to 20 December. The original has gained some of the same features in the meantime, so all comparisons below were measured again.*
+
 ## What was missing
 
-Compile a sky130 netlist with Icarus Verilog and it prints this for every flop in the design:
+When this work started, in early December 2026, Icarus Verilog printed this for every flop of a sky130 netlist:
 
 ```text
 warning: $setuphold timestamp/timecheck conditions are not currently supported; skipping this timing check.
 ```
 
-Every flop in the library declares its setup, hold, recovery and removal checks in this form, so none of them is active. When the SDF file is read, each timing-check entry of each flop is then reported as `Unable to match`. The simulation still runs and still prints results. They are the results of a netlist with cell delays and no timing checks: a flop whose data arrives too late captures something, and nothing tells you.
+Every flop in the library declares its setup, hold, recovery and removal checks in this form, so none of them was active. The simulation still ran and printed results, but they were the results of a netlist with cell delays and no timing checks: a flop whose data arrives too late captured something, and nothing told you.
 
-Three more gaps sit behind that one:
+The original project has since added these conditions itself, and its current version checks the flops. These gaps remain there, and the fork closes them:
 
-- **Negative limits.** The flops in the examples below have a negative hold time, and OpenSTA writes it as it is. To model that, a simulator has to delay the clock and data inside the cell, per instance, from separate `SETUP` and `HOLD` entries.
-- **SDF constructs.** `INCREMENT` delays, `PORT` and `DEVICE` delays, pulse limits and conditions such as `(COND A&!B ...)` were not applied, and one unsupported entry ended the reading of the whole file.
-- **Models other than standard cells.** Memory and macro models put whole buses in their timing checks (`$setup(addr, posedge clk, ...)`). That was a compile error.
+- **Negative limits.** The flops in the examples below have a negative hold time, and OpenSTA writes it as it is. To model that, a simulator has to delay the clock and data inside the cell, per instance, from separate `SETUP` and `HOLD` entries. The original can do that when it reads the setup limit first. OpenSTA writes the hold limit first, and then the original sets it to zero and reports violations that are not there.
+- **SDF constructs.** `INCREMENT` on cell delays, `PORT` and `DEVICE` delays, pulse limits, and cell delays that have a `RETAIN` part are not applied.
+- **Models other than standard cells.** Memory and macro models put whole buses in their timing checks (`$setup(addr, posedge clk, ...)`). That is a compile error.
+- **Control.** There is no way to switch checks off for one instance, such as the first flop of a synchronizer.
+
+Of 62 small checks of SDF and timing-check features, the original's current version passes 54 and the fork all 62.
 
 ## Example 1: one flop
 
@@ -74,12 +79,15 @@ The second change of `D` comes 30 ps before the clock edge. That is after the wi
 The original simulator:
 
 ```text
-SDF ERROR: ff.sdf:16: Unable to match HOLD D -> CLK in tb.ff
-SDF ERROR: ff.sdf:18: Unable to match SETUP D -> CLK in tb.ff
+SDF ERROR: ff.sdf:16: nonpositive SETUPHOLD window in tb.ff; negative HOLD must be zero.
+SDF ERROR: ff.sdf:17: nonpositive SETUPHOLD window in tb.ff; negative HOLD must be zero.
   ...
   5.400 ns  q = 1
- 15.380 ns  q = 0
- 35.400 ns  q = 1
+Timing violation: $setuphold setup at 15 (module units), interval=0.03 limit=0.143, sky130_fd_sc_hd.v:47296, scope=tb.ff
+ 15.380 ns  q = x
+ 25.380 ns  q = 0
+Timing violation: $setuphold setup at 35 (module units), interval=0.08 limit=0.083, sky130_fd_sc_hd.v:47295, scope=tb.ff
+ 35.400 ns  q = x
 ```
 
 The fork:
@@ -91,7 +99,7 @@ Timing violation: $setuphold setup at 35 (module units), interval=0.08 limit=0.0
  35.380 ns  q = x
 ```
 
-Two differences. At 15 ns the original captures the new value, one cycle earlier than the cell would, because the negative hold time is not modelled. At 35 ns it captures a value from a violated window as if nothing happened; the fork reports the violation and the flop output goes to X, which is what the library model is written to do.
+Both report the real violation at 35 ns, and the flop output goes to X, which is what the library model is written to do. The difference is at 15 ns. The original has set the negative hold time to zero, so for it the window lasts until the clock edge: it reports a violation that is not there, and the X spreads into the design. The fork keeps the limit, and the flop keeps its old value.
 
 ## Example 2: a small design with the clock too fast
 
@@ -99,16 +107,18 @@ A small datapath (104 cells, 26 flops) synthesized with yosys, with SDF from Ope
 
 | clock period | simulator, SDF file | violations reported | cycles with wrong output | of those, output is X |
 |---|---|---|---|---|
-| 2.9 ns | all three below | 0 | 0 | 0 |
-| 2.6 ns | original, OpenSTA file | 0 | 2 | 0 |
-| 2.6 ns | fork, OpenSTA file | 7 | 9 | 7 |
-| 2.6 ns | fork, corrected file (example 3) | 10 | 10 | 10 |
+| 2.9 ns | all combinations below | 0 | 0 | 0 |
+| 2.6 ns | original of early December, OpenSTA file | 0 | 2 | 0 |
+| 2.6 ns | original now, or fork, OpenSTA file | 7 | 9 | 7 |
+| 2.6 ns | original now, or fork, corrected file (example 3) | 10 | 10 | 10 |
 
-At 2.6 ns the original gives two wrong results in 2,000 cycles and no message. A testbench that does not compare against RTL in every cycle would pass. The fork names the flop and the time:
+At 2.6 ns the simulator without the flop checks gives two wrong results in 2,000 cycles and no message. A testbench that does not compare against RTL in every cycle would pass. With the checks, the flop and the time are named:
 
 ```text
 Timing violation: $setuphold setup at 206.7 (module units), interval=0.073 limit=0.083, sky130_fd_sc_hd.v:47295, scope=tb.gl._156_
 ```
+
+The two simulators agree here because in this design no data changes between the end of the hold window and the clock edge. While reading the SDF file the original prints 52 errors about negative hold times and 78 warnings.
 
 ## Example 3: XOR cells in an OpenSTA SDF file
 
@@ -127,7 +137,7 @@ A simulator applies them in order, so the second replaces the first for every st
 SDF WARNING: dut.sdf: 34 IOPATH entries repeat the pins of an earlier entry of the same cell and replace it on every path between them (list them with the vvp flag -sdf-warn).
 ```
 
-The fix is to give those entries the conditions of the cell's Verilog model, which the fork can match:
+The fix is to give those entries the conditions of the cell's Verilog model:
 
 ```text
 (COND B (IOPATH A X (0.437::0.437) (0.189::0.189)))
@@ -149,11 +159,14 @@ The [`sdf-tools`](https://github.com/shalan/iverilog/tree/master/sdf-tools) fold
 lib_add_sdf_cond.py -v $R/verilog/sky130_fd_sc_hd.v -o newlib $R/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
 ```
 
-The delay tables are copied unchanged, so the timing results of OpenSTA stay the same. The other way rewrites an SDF file that already exists. It also adds the turn-off delays of tristate cells, which OpenSTA leaves out whatever the liberty file says.
+The delay tables are copied unchanged, so the timing results of OpenSTA stay the same. The other way rewrites an SDF file that already exists. It also adds the turn-off delays of tristate cells, which OpenSTA 3.1 leaves out whatever the liberty file says.
 
 The folder also has the netlist and testbench behind the table above.
 
-Both causes are reported to the projects that can remove them: the missing conditions in the library to the PDK's builders ([fossi-foundation/open-pdks#594](https://github.com/fossi-foundation/open-pdks/issues/594)), and the missing turn-off delays to OpenSTA ([parallaxsw/OpenSTA#596](https://github.com/parallaxsw/OpenSTA/issues/596)).
+Both causes are reported to the projects that can remove them.
+
+- The missing turn-off delays: fixed in OpenSTA on 11 December 2026 ([parallaxsw/OpenSTA#596](https://github.com/parallaxsw/OpenSTA/issues/596)). With version 3.2, built from its current source, a tristate buffer turns off after 0.021 ns, as OpenSTA itself reports, where the SDF file of 3.1 gave 0.251 ns. The script in `sdf-tools` accepts files from both.
+- The missing conditions in the library: reported to the PDK's builders ([fossi-foundation/open-pdks#594](https://github.com/fossi-foundation/open-pdks/issues/594)), with the corrected liberty files proposed in [fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd#8](https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd/pull/8). Until they are in the PDK, the script is needed.
 
 ## Example 4: a memory model
 
@@ -205,11 +218,11 @@ Gate-level simulation is slow, so the simulator's run-time engine got attention 
 
 | simulation | original | fork | change |
 |---|---|---|---|
-| with SDF | 186 billion | 95 billion | 49 % fewer |
-| cell delays and checks from the library, no SDF | 97 billion | 70 billion | 27 % fewer |
-| no timing | 30.4 billion | 18.5 billion | 39 % fewer |
+| with SDF | 192 billion | 77 billion | 60 % fewer |
+| cell delays and checks from the library, no SDF | 102 billion | 70 billion | 31 % fewer |
+| no timing | 30.8 billion | 19.0 billion | 38 % fewer |
 
-The results of the simulations are identical. The gain comes from two places: reading single bits of a bus that is driven bit by bit, as every bus in a synthesized netlist is, and the bookkeeping of delayed transitions on cell paths and wires.
+The results of the simulations are identical. The gain comes from three places: reading single bits of a bus that is driven bit by bit, as every bus in a synthesized netlist is; the bookkeeping of delayed transitions on cell paths and wires; and reading the SDF file, where finding each cell took a search through the whole netlist.
 
 ## Also in the fork
 
@@ -217,6 +230,7 @@ The results of the simulations are identical. The gain comes from two places: re
 - `$skew`, `$timeskew`, `$fullskew` and `$nochange` are checked, and annotated from SDF `SKEW`, `BIDIRECTSKEW` and `NOCHANGE`.
 - SDF `INCREMENT` adds to the existing delay; `PORT` and `DEVICE` delays are applied; `PATHPULSE`, `PATHPULSEPERCENT` and pulse limits given with a delay are applied.
 - An SDF entry that is malformed or not supported is skipped and counted, and the rest of the file is still read.
+- `vvp -sdf-summary` prints one line per SDF file with the number of delays and limits it set. A file that does not fit the netlist shows as zeros.
 
 ## Trying it
 
@@ -261,7 +275,7 @@ The steps above, and the SDF fixes of example 3, are tied together by a Makefile
 3. have OpenSTA write the SDF file,
 4. add the turn-off delays of tristate cells,
 5. simulate the testbench with the SDF file,
-6. fail on a timing violation, an SDF error, or a testbench that does not print its pass line.
+6. fail on a timing violation, an SDF error, a netlist that got no delays, or a testbench that does not print its pass line.
 
 With the fork's `iverilog` and `vvp` first on `PATH`, and the PDK under `~/.ciel` or named with `PDK_ROOT`, the folder's example, which is the design of example 2, runs like this:
 
@@ -279,7 +293,8 @@ make PERIOD=2.9
 period=2.90 ns, 2000 cycles, 0 mismatches against RTL
 TEST PASSED
 design/tb.v:36: $finish called at 5805800 (1ps)
-timing violations: 0, SDF errors: 0, SDF warnings: 0, pass line: 1  (log: build/sim.log)
+SDF SUMMARY: build/dut_gl.sdf: 105 cells, 446 path delays, 234 timing checks and 300 wire delays annotated in tb.gl.
+timing violations: 0, timing check warnings: 0, SDF errors: 0, SDF warnings: 0, pass line: 1  (log: build/sim.log)
 PASSED
 ```
 
@@ -290,7 +305,8 @@ make PERIOD=2.6
 ```text
 Timing violation: $setuphold setup at 206.7 (module units), interval=0.073 limit=0.083, sky130_fd_sc_hd.v:47295, scope=tb.gl._156_
 ...
-timing violations: 10, SDF errors: 0, SDF warnings: 0, pass line: 0  (log: build/sim.log)
+timing violations: 10, timing check warnings: 0, SDF errors: 0, SDF warnings: 0, pass line: 0  (log: build/sim.log)
+error: the testbench did not print "TEST PASSED"
 FAILED
 ```
 
@@ -302,10 +318,10 @@ For another design, set `TOP`, `RTL`, `TB`, `CLOCK` and `PERIOD`; the folder's R
 
 ## What it does not do
 
-- `PORT` delays on vector ports, `DEVICE` on cells without specify paths, `NETDELAY`, and pulse limits on wires are not applied.
+- The `RETAIN` part of a cell delay is ignored. `PORT` delays on vector ports, `DEVICE` on cells without specify paths, `NETDELAY`, and pulse limits on wires are not applied.
 - A timing-check terminal cannot be a non-constant select or an element of an array.
 - An SDF condition must be written the way the cell model writes it: `(COND B==1'b1 ...)` does not match `if (B)`.
-- The work was tested with one library (`sky130_fd_sc_hd`), SDF from OpenSTA, and on macOS only. Icarus Verilog's own regression suite passes with no failures.
-- A negative hold time that leaves no window is handled differently from the original project: the fork keeps the limits as annotated and works out the delays per instance once all entries are read, because OpenSTA writes setup and hold as separate entries. The original sets such a hold time to zero, with an error, as each entry is read.
+- The work was tested with one library (`sky130_fd_sc_hd`), SDF from OpenSTA, and on macOS only. Icarus Verilog's own regression suite, with the tests of this fork added, passes with no failures.
+- Negative limits are handled differently from the original project: the fork keeps the limits as annotated and works out the delays per instance once all entries are read, because OpenSTA writes setup and hold as separate entries. The original looks at each entry as it is read, and sets a negative limit to zero when it does not fit the other one at that moment. About 40 tests that came with the original's changes expect that and were changed in the fork.
 
-The fork is based on Icarus Verilog's development branch as of early December 2026 (commit `9044170`), and "the original" in this post is that commit. None of the changes has been proposed to the original project yet.
+"The original" in this post is Icarus Verilog's development branch of 20 December 2026 (commit `eb2f75a2a`), which the fork includes; "the original of early December" is commit `9044170`. The changes are being proposed to the original project in small steps. The first is a switch for the timing checks ([steveicarus/iverilog#2140](https://github.com/steveicarus/iverilog/pull/2140)).
