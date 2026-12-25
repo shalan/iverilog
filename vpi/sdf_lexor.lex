@@ -48,6 +48,11 @@ static int paren_depth;
 static int last_token;
 /* When positive, discard input up to the ")" that closes this depth. */
 static int skip_depth;
+/* The state that a C-style comment returns to. */
+static int comment_state;
+/* Lines inside the last quoted string, which are counted after it so that
+   the string keeps the line it starts on. */
+static int string_lines;
 
 static int yywrap(void)
 {
@@ -65,18 +70,18 @@ static int yywrap(void)
 %%
 
   /* Skip C++-style comments. */
-"//".* { ; }
+<INITIAL,COND_EDGE_ID,EDGE_ID>"//".* { ; }
 
   /* Skip C-style comments. */
-"/*"           { BEGIN(CCOMMENT); }
+<INITIAL,COND_EDGE_ID,EDGE_ID>"/*" { comment_state = YY_START; BEGIN(CCOMMENT); }
 <CCOMMENT>.    { ; }
 <CCOMMENT>\n   { sdflloc.first_line += 1; }
-<CCOMMENT>"*/" { BEGIN(0); }
+<CCOMMENT>"*/" { BEGIN(comment_state); }
 
-[ \m\t] { /* Skip white space. */; }
+<INITIAL,COND_EDGE_ID,EDGE_ID>[ \r\t] { /* Skip white space. */; }
 
   /* Count lines so that the parser can assign line numbers. */
-\n { sdflloc.first_line += 1; }
+<INITIAL,COND_EDGE_ID,EDGE_ID>\n { sdflloc.first_line += 1; }
 
   /* The other edge identifiers. */
 <COND_EDGE_ID,EDGE_ID>"01"    {return K_01; }
@@ -88,6 +93,8 @@ static int yywrap(void)
 <COND_EDGE_ID,EDGE_ID>[pP][oO][sS][eE][dD][gG][eE] {return K_POSEDGE; }
 <COND_EDGE_ID,EDGE_ID>[nN][eE][gG][eE][dD][gG][eE] {return K_NEGEDGE; }
 <COND_EDGE_ID>[cC][oO][nN][dD] {return K_COND; }
+  /* Anything else is not an edge. Leave it to the parser to reject. */
+<COND_EDGE_ID,EDGE_ID>. {return yytext[0]; }
 
   /* Integer values */
 [0-9]+ {
@@ -227,6 +234,8 @@ static void process_quoted_string(void)
       yylval.string_val = malloc(len + 1);
       memcpy(yylval.string_val, yytext+1, len);
       yylval.string_val[len] = 0;
+      for (size_t idx = 0; idx < len; idx += 1)
+	    if (yylval.string_val[idx] == '\n') string_lines += 1;
 }
 
 int sdf_paren_depth(void)
@@ -255,6 +264,8 @@ int sdflex(void)
 {
       int token;
       for (;;) {
+	    sdflloc.first_line += string_lines;
+	    string_lines = 0;
 	    token = sdf_raw_lex();
 	    if (token == '(') {
 		  paren_depth += 1;
@@ -267,6 +278,8 @@ int sdflex(void)
 	    sdf_discard_token(token);
       }
       last_token = token;
+	/* An empty rule takes its line from the end of the previous token. */
+      sdflloc.last_line = sdflloc.first_line;
       return token;
 }
 
@@ -300,6 +313,7 @@ void sdf_process_file(FILE*fd, const char*path)
       paren_depth = 0;
       last_token = 0;
       skip_depth = 0;
+      string_lines = 0;
       BEGIN(0);
       status = sdfparse(&progress);
       if (status || progress.first_error_line) {

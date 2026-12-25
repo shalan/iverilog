@@ -66,9 +66,9 @@ double vpip_time_to_scaled_real(vvp_time64_t ti, const __vpiScope*scope)
 }
 
 /*
- * This routine does not currently support negative real delays and it
- * does not check for overflow. It is only used for modpath delays and
- * they are required to be non-negative.
+ * This routine does not currently support negative real delays. It is only
+ * used for modpath delays and they are required to be non-negative. A delay
+ * that does not fit the simulation time becomes the longest one.
  */
 vvp_time64_t vpip_scaled_real_to_time64(double val, const __vpiScope*scope)
 {
@@ -82,13 +82,18 @@ vvp_time64_t vpip_scaled_real_to_time64(double val, const __vpiScope*scope)
       double scale = pow(10.0L, shift);
       val *= scale;
 
+      const vvp_time64_t longest = ~(vvp_time64_t)0;
+      if (!(val + 0.5 < 18446744073709551616.0)) return longest;
       vvp_time64_t delay = (vvp_time64_t) (val + 0.5);
 
 	// If needed now scale the value to the simulator precision.
       if (scope) {
 	    shift = scope->time_precision - vpi_time_precision;
 	    assert(shift >= 0);
-	    for (int lp = 0; lp <  shift; lp += 1) delay *= 10;
+	    for (int lp = 0; lp <  shift; lp += 1) {
+		  if (delay > longest / 10) return longest;
+		  delay *= 10;
+	    }
       }
 
       return delay;

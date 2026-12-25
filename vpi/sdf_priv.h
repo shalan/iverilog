@@ -54,6 +54,7 @@ struct sdf_delval_s {
       struct sdf_delay_s delay;
       struct sdf_delay_s reject;
       struct sdf_delay_s error;
+      bool limits; /* The limits were written, possibly as empty values. */
 };
 
 /* The count can exceed 12 for a malformed list; only 12 entries are kept. */
@@ -62,6 +63,7 @@ struct sdf_delval_list_s {
       struct sdf_delay_s val[12];
       struct sdf_delay_s reject[12];
       struct sdf_delay_s error[12];
+      bool limits[12];
 };
 
 /* One end of a module path: a port, or one declared bit of it. */
@@ -144,6 +146,9 @@ extern void sdf_pathpulse(bool percent, struct sdf_path_s ends,
 
 /* Count an entry that is read and skipped because it is not supported. */
 extern void sdf_unsupported(const char*what, const int sdf_lineno);
+
+/* Count a (min:typ:max) value that lacks the number selected with -T. */
+extern void sdf_missing_value(const int sdf_lineno);
 
 /* check_type is vpiSkew for (SKEW ...), vpiFullskew for (BIDIRECTSKEW ...)
    and vpiNoChange for (NOCHANGE ...). The ports are in SDF order, which is

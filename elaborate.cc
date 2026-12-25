@@ -8170,8 +8170,11 @@ static std::string ordinary_path_condition_key(Design*des, NetScope*scope,
             const PENumber*number = dynamic_cast<const PENumber*>(binary->peek_right());
             if (name.empty() || !number) return {};
             const verinum&value = number->value();
-            if (!value.has_len() || value.len() != 1 || value.has_sign()
-                || value.is_single() || !value.is_defined()) return {};
+            if (value.is_single() || !value.is_defined()) return {};
+            if (value.has_len() && (value.len() != 1 || value.has_sign())) return {};
+              // A plain 0 or 1 is the same condition as 1'b0 or 1'b1.
+            for (unsigned idx = 1 ; idx < value.len() ; idx += 1)
+                  if (value.get(idx) != verinum::V0) return {};
             std::ostringstream key;
             key << (case_equal ? " C" : " E") << name.size() << ':' << name
                 << (value.is_zero() ? '0' : '1');

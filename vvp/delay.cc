@@ -1239,8 +1239,9 @@ static const unsigned char derive_x_from[6][2] = {
  *
  * With the pulsere_flag each delay is followed in the array by its pulse
  * reject limit and its pulse error limit. A limit given as a scaled real
- * NaN keeps what the path has, which for a path without explicit limits
- * means that the limit goes on following the delay.
+ * NaN, or with the type vpiSuppressTime, keeps what the path has, which for a
+ * path without explicit limits means that the limit goes on following the
+ * delay.
  */
 static void modpath_src_put_delays (vpiHandle ref, p_vpi_delay delays)
 {
@@ -1316,7 +1317,8 @@ static void modpath_src_put_delays (vpiHandle ref, p_vpi_delay delays)
 		  const s_vpi_time*cur = delays->da + step*use_map[0][idx] + which;
 		  given[idx] = true;
 		  if (delays->time_type == vpiSimTime) {
-			limit[idx] = vpip_timestruct_to_time(cur);
+			given[idx] = cur->type != vpiSuppressTime;
+			limit[idx] = given[idx] ? vpip_timestruct_to_time(cur) : 0;
 		  } else if (cur->real != cur->real) {
 			given[idx] = false;
 			limit[idx] = 0;
@@ -1851,10 +1853,15 @@ void vvp_fun_intermodpath::run_run()
  * make some specific delays path operations
  *
  */
-static int intermodpath_get(int, vpiHandle ref)
+static int intermodpath_get(int code, vpiHandle ref)
 {
       struct __vpiInterModPath*obj =dynamic_cast<__vpiInterModPath*>(ref);
       assert(obj);
+      // The delay drives the port directly, not through a resolver or a
+      // concatenation, so no other source can reach it.
+      if (code == _vpiInterModPathOnlyDriver)
+	    return obj->net && !obj->port1_has_index && !obj->port2_has_index
+		&& obj->net->out_.ptr() == obj->port2->get_port();
       return 0;
 }
 

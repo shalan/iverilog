@@ -305,7 +305,7 @@ static void warn_timing_check_logical_not(const char* kind, int line)
 %type <port_with_edge> scalar_tchk_port_spec
 %destructor { free($$.string_val); } scalar_tchk_port_spec
 
-%type <delval_list> delval_list
+%type <delval_list> delval_list delval_items
 
 %parse-param {struct sdf_parse_progress*progress}
 
@@ -343,6 +343,9 @@ sdf_header_item
   | process
   | temperature
   | time_scale
+  | '(' error { SKIP_CONSTRUCT($1); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Invalid/malformed header entry; entry skipped\n",
+	           sdf_parse_path, @1.first_line); }
   ;
 
 sdfversion
@@ -486,6 +489,9 @@ time_scale
 
 cell_list
   : cell_list cell
+  | cell_list '(' error { SKIP_CONSTRUCT($2); } ')'
+      { vpi_printf("SDF ERROR: %s:%d: Syntax error between CELL entries; entry skipped\n",
+	           sdf_parse_path, @2.first_line); }
   | cell
   ;
 
@@ -541,7 +547,8 @@ timing_spec
   | '(' K_TIMINGCHECK error { SKIP_CONSTRUCT($1); } ')'
       { vpi_printf("SDF ERROR: %s:%d: Syntax error in TIMINGCHECK SPEC\n",
 	           sdf_parse_path, @2.first_line); }
-    /* TIMINGENV and LABEL carry nothing a simulator back-annotates. */
+    /* TIMINGENV is for timing analysis. LABEL would set specparams, which
+       are constants here. */
   | '(' IDENTIFIER
       { sdf_unsupported($2, @2.first_line); SKIP_CONSTRUCT($1); }
     ')'
@@ -590,18 +597,14 @@ del_def
     '(' K_IOPATH port_spec path_port retain_list_opt delval_list ')' ')'
       { if ($3.key)
             sdf_cond_iopath_delays($3.key, false, $6, $7, &$9, @2.first_line);
-        else if (sdf_flag_warning) vpi_printf("SDF WARNING: %s:%d: "
-                                             "COND not supported.\n",
-                                             sdf_parse_path, @2.first_line);
+        else sdf_unsupported("COND with this expression", @2.first_line);
         free($3.key); free($6.name); free($7.name);
       }
   | '(' K_COND QSTRING conditional_port_expr
     '(' K_IOPATH port_spec path_port retain_list_opt delval_list ')' ')'
       { if ($4.key)
             sdf_cond_iopath_delays($4.key, false, $7, $8, &$10, @2.first_line);
-        else if (sdf_flag_warning) vpi_printf("SDF WARNING: %s:%d: "
-                                             "COND not supported.\n",
-                                             sdf_parse_path, @2.first_line);
+        else sdf_unsupported("COND with this expression", @2.first_line);
         free($4.key); free($7.name); free($8.name); free($3);
       }
   | '(' K_COND error { SKIP_CONSTRUCT($1); } ')'
@@ -749,10 +752,10 @@ tchk_def
 stamp_cond_list_opt
   : /* Empty */
   | stamp_cond_list_opt '(' K_SCOND
-      { sdf_unsupported("SCOND", @3.first_line); SKIP_CONSTRUCT($2); }
+      { sdf_unsupported("SCOND in a timing check, whose limits are used without it,", @3.first_line); SKIP_CONSTRUCT($2); }
     ')'
   | stamp_cond_list_opt '(' K_CCOND
-      { sdf_unsupported("CCOND", @3.first_line); SKIP_CONSTRUCT($2); }
+      { sdf_unsupported("CCOND in a timing check, whose limits are used without it,", @3.first_line); SKIP_CONSTRUCT($2); }
     ')'
   ;
 
@@ -845,6 +848,10 @@ conditional_port_expr
       }
   | scalar_constant
       { $$.kind = SDF_COND_CONSTANT; $$.key = 0; $$.value = $1; }
+    /* The scalar constants 0 and 1 may also be written without a base. */
+  | INTEGER
+      { $$.kind = $1 <= 1 ? SDF_COND_CONSTANT : SDF_COND_UNSUPPORTED;
+        $$.key = 0; $$.value = $1; }
   | '(' conditional_port_expr ')' { $$ = $2; }
   | '!' conditional_port_expr %prec UNARY { $$ = condition_unary($2); }
   | '~' conditional_port_expr %prec UNARY { $$ = condition_unary($2); }
@@ -928,13 +935,28 @@ edge_identifier
   | K_Z0      { $$ = vpiEdgex0; }
   ;
 
+  /* A list of 4 or 5 values is one of 6 and a list of 7 to 11 values one of
+     12 whose last values are left out (IEEE 1497-2001 delval_list). */
 delval_list
-  : delval_list delval
+  : delval_items
+      { int size = $1.count <= 3 ? $1.count : $1.count <= 6 ? 6 : 12;
+	$$ = $1;
+	while ($$.count < size) {
+	      $$.val[$$.count] = $$.reject[$$.count] = $$.error[$$.count] = no_value;
+	      $$.limits[$$.count] = false;
+	      $$.count += 1;
+	}
+      }
+  ;
+
+delval_items
+  : delval_items delval
       { $$ = $1;
 	if ($$.count < 12) {
 	      $$.val[$$.count] = $2.delay;
 	      $$.reject[$$.count] = $2.reject;
 	      $$.error[$$.count] = $2.error;
+	      $$.limits[$$.count] = $2.limits;
 	}
 	$$.count += 1;
       }
@@ -943,17 +965,19 @@ delval_list
 	$$.val[0] = $1.delay;
 	$$.reject[0] = $1.reject;
 	$$.error[0] = $1.error;
+	$$.limits[0] = $1.limits;
       }
   ;
 
   /* (delay r-limit) uses the one limit for both pulse limits. */
 delval
   : rvalue
-      { $$.delay = $1; $$.reject = no_value; $$.error = no_value; }
+      { $$.delay = $1; $$.reject = no_value; $$.error = no_value;
+	$$.limits = false; }
   | '(' rvalue rvalue ')'
-      { $$.delay = $2; $$.reject = $3; $$.error = $3; }
+      { $$.delay = $2; $$.reject = $3; $$.error = $3; $$.limits = true; }
   | '(' rvalue rvalue rvalue ')'
-      { $$.delay = $2; $$.reject = $3; $$.error = $4; }
+      { $$.delay = $2; $$.reject = $3; $$.error = $4; $$.limits = true; }
   ;
 
 rvalue_opt
@@ -1005,6 +1029,8 @@ rtriple
 	if (! ($1.defined || $3.defined || $5.defined)) {
 	      vpi_printf("SDF ERROR: %s:%d: rtriple must have at least one "
 	                 "defined value.\n", sdf_parse_path, @1.first_line);
+	} else if (! $$.defined && progress->last_instance_line) {
+	      sdf_missing_value(@1.first_line);
 	}
       }
   ;

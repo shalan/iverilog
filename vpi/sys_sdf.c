@@ -33,11 +33,16 @@
 
 int sdf_flag_warning = 0;
 int sdf_flag_inform = 0;
+static int sdf_flag_summary = 0;
 int sdf_min_typ_max;
 
   /* Scope of the $sdf_annotate call. Annotation starts here. */
 static vpiHandle sdf_scope;
 static vpiHandle sdf_callh = 0;
+  /* What one $sdf_annotate has set, for -sdf-summary. */
+static struct {
+      unsigned long cells, paths, checks, wires;
+} sdf_total;
   /* The cell in process. */
 static vpiHandle sdf_cur_cell;
 static vpiHandle*wildcard_cells;
@@ -159,9 +164,58 @@ static void sdf_warn_pulse_limits(const struct sdf_delval_list_s*list,
       }
 }
 
+/* 0X, X1, 1X, X0, XZ, ZX from the six non-X transitions. */
+static const unsigned x_left[6] = {0, 0, 1, 1, 2, 3};
+static const unsigned x_right[6] = {2, 3, 4, 5, 4, 5};
+static const bool x_use_max[6] = {false, true, false, true, true, false};
+
+/* Expand a delay list to the twelve transitions. Increments must be expanded
+ * before they are added: min(old_a + inc_a, old_b + inc_b) is not
+ * old_x + min(inc_a, inc_b).
+ * A derived value needs both operands; a null operand supplies no data,
+ * so leave that transition unchanged rather than treating null as zero.
+ */
+static void expand_transitions(const struct sdf_delval_list_s*in,
+                               struct sdf_delval_list_s*out)
+{
+      static const unsigned map1[6] = {0, 0, 0, 0, 0, 0};
+      static const unsigned map2[6] = {0, 1, 0, 0, 1, 1};
+      static const unsigned map3[6] = {0, 1, 2, 0, 2, 1};
+      static const unsigned map6[6] = {0, 1, 2, 3, 4, 5};
+      const unsigned*map = 0;
+
+      switch (in->count) {
+          case 1: map = map1; break;
+          case 2: map = map2; break;
+          case 3: map = map3; break;
+          case 6: map = map6; break;
+          case 12: *out = *in; return;
+          default: assert(0); return;
+      }
+      out->count = 12;
+      for (unsigned idx = 0; idx < 6; idx += 1)
+            out->val[idx] = in->val[map[idx]];
+      for (unsigned idx = 0; idx < 6; idx += 1) {
+            struct sdf_delay_s a = out->val[x_left[idx]];
+            struct sdf_delay_s b = out->val[x_right[idx]];
+            struct sdf_delay_s*value = &out->val[6 + idx];
+            value->defined = a.defined && b.defined;
+            value->value = 0.0;
+            if (value->defined)
+                  value->value = x_use_max[idx] ? fmax(a.value, b.value)
+                                             : fmin(a.value, b.value);
+      }
+}
+
 /* Entries that were read and skipped because their construct is not
    supported. They are listed with -sdf-warn and always counted. */
 static unsigned sdf_unsupported_count;
+
+static const char* sdf_selected_value_name(void)
+{
+      return sdf_min_typ_max == _vpiDelaySelMinimum ? "min"
+           : sdf_min_typ_max == _vpiDelaySelMaximum ? "max" : "typ";
+}
 
 void sdf_unsupported(const char*what, const int sdf_lineno)
 {
@@ -171,26 +225,50 @@ void sdf_unsupported(const char*what, const int sdf_lineno)
 	               sdf_fname, sdf_lineno, what);
 }
 
-/* The unconditional absolute IOPATH entries of the cell entry being read.
+/* Values written as (min:typ:max) without the number that -Tmin, -Ttyp or
+   -Tmax selects. They annotate nothing, which for a file that leaves out
+   every typical number means the whole file. */
+static unsigned sdf_missing_value_count;
+
+void sdf_missing_value(const int sdf_lineno)
+{
+      sdf_missing_value_count += 1;
+      if (sdf_flag_warning)
+	    vpi_printf("SDF WARNING: %s:%d: value has no %s number; not annotated.\n",
+	               sdf_fname, sdf_lineno, sdf_selected_value_name());
+}
+
+/* The unconditional absolute IOPATH entries of the cell entry being read,
+   each with a mask of the transitions it annotates.
    A second entry for the same pins replaces the first on every path
    between them, which is seldom what the file means: OpenSTA writes one
    entry per timing arc, and without sdf_cond in the liberty the two arcs
    of an XOR come out as two plain IOPATH entries. Such entries are listed
    with -sdf-warn and always counted. */
-static char**sdf_cell_iopaths;
+struct sdf_cell_iopath_s {
+      char*name;
+      unsigned mask;
+};
+static struct sdf_cell_iopath_s*sdf_cell_iopaths;
 static size_t sdf_cell_iopath_count, sdf_cell_iopath_capacity;
 static unsigned sdf_repeated_iopath_count;
 
 static void sdf_cell_iopaths_clear(void)
 {
       for (size_t idx = 0; idx < sdf_cell_iopath_count; idx += 1)
-	    free(sdf_cell_iopaths[idx]);
+	    free(sdf_cell_iopaths[idx].name);
       sdf_cell_iopath_count = 0;
 }
 
 static void sdf_note_iopath(struct sdf_path_port src, struct sdf_path_port dst,
+                            const struct sdf_delval_list_s*list,
                             const int sdf_lineno)
 {
+      struct sdf_delval_list_s all;
+      unsigned mask = 0;
+      expand_transitions(list, &all);
+      for (int idx = 0; idx < 12; idx += 1)
+	    if (all.val[idx].defined) mask |= 1U << idx;
       char src_bit[32], dst_bit[32];
       path_index_suffix(src, src_bit);
       path_index_suffix(dst, dst_bit);
@@ -199,8 +277,12 @@ static void sdf_note_iopath(struct sdf_path_port src, struct sdf_path_port dst,
       snprintf(name, len, "%d %s%s %s%s", src.edge, src.name, src_bit,
                dst.name, dst_bit);
       for (size_t idx = 0; idx < sdf_cell_iopath_count; idx += 1) {
-	    if (strcmp(sdf_cell_iopaths[idx], name) != 0) continue;
+	    if (strcmp(sdf_cell_iopaths[idx].name, name) != 0) continue;
 	    free(name);
+	      /* Entries that give different transitions add up. */
+	    const bool repeats = sdf_cell_iopaths[idx].mask & mask;
+	    sdf_cell_iopaths[idx].mask |= mask;
+	    if (!repeats) return;
 	    sdf_repeated_iopath_count += 1;
 	    if (sdf_flag_warning)
 		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s%s -> %s%s is given again "
@@ -214,13 +296,16 @@ static void sdf_note_iopath(struct sdf_path_port src, struct sdf_path_port dst,
 	    sdf_cell_iopath_capacity = sdf_cell_iopath_capacity
 	                             ? 2 * sdf_cell_iopath_capacity : 16;
 	    sdf_cell_iopaths = realloc(sdf_cell_iopaths,
-	                               sdf_cell_iopath_capacity * sizeof(char*));
+	                               sdf_cell_iopath_capacity
+	                               * sizeof *sdf_cell_iopaths);
       }
-      sdf_cell_iopaths[sdf_cell_iopath_count++] = name;
+      sdf_cell_iopaths[sdf_cell_iopath_count].name = name;
+      sdf_cell_iopaths[sdf_cell_iopath_count++].mask = mask;
 }
 
 /* A delay list has one value, or one per transition for 2, 3, 6 or 12
-   transitions (IEEE 1497-2001 5.3). */
+   transitions. The parser fills up lists that leave out the last values of
+   6 or 12, so only a list with too many is left to refuse here. */
 static bool sdf_delval_count_ok(const struct sdf_delval_list_s*list,
                                 const char*what, const int sdf_lineno)
 {
@@ -228,8 +313,8 @@ static bool sdf_delval_count_ok(const struct sdf_delval_list_s*list,
 	  case 1: case 2: case 3: case 6: case 12:
 	    return true;
       }
-      vpi_printf("SDF ERROR: %s:%d: %s has %d delay values; it can have 1, 2, "
-                 "3, 6 or 12. Entry skipped.\n", sdf_fname, sdf_lineno, what,
+      vpi_printf("SDF ERROR: %s:%d: %s has %d delay values; it can have 12 "
+                 "at most. Entry skipped.\n", sdf_fname, sdf_lineno, what,
                  list->count);
       return false;
 }
@@ -251,23 +336,81 @@ static char* next_component(char**cursor)
       return name;
 }
 
+/* The child scopes of every scope that INSTANCE names have led through, as an
+   open hash table by parent and name. A flat gate level netlist has all its
+   cells in one scope, and searching that scope once per CELL entry would take
+   longer than anything else that the annotation does. An entry without a name
+   marks a parent whose children are in the table. */
+struct sdf_child_s {
+      vpiHandle parent;
+      char*name;
+      vpiHandle child;
+};
+static struct sdf_child_s*sdf_children;
+static size_t sdf_child_count, sdf_child_capacity;
+
+static struct sdf_child_s* sdf_find_child(vpiHandle parent, const char*name)
+{
+      size_t idx = (size_t)parent >> 4;
+      for (const char*cp = name; cp && *cp; cp += 1)
+	    idx = idx * 31 + (unsigned char)*cp;
+      idx *= (size_t)2654435761U;
+      idx ^= idx >> 15;
+      for (idx %= sdf_child_capacity; sdf_children[idx].parent;
+           idx = (idx + 1) % sdf_child_capacity) {
+	    const struct sdf_child_s*cur = sdf_children + idx;
+	    if (cur->parent != parent) continue;
+	    if (name ? cur->name && strcmp(cur->name, name) == 0 : !cur->name) break;
+      }
+      return sdf_children + idx;
+}
+
+static void sdf_add_child(vpiHandle parent, char*name, vpiHandle child)
+{
+      if (2 * sdf_child_count >= sdf_child_capacity) {
+	    struct sdf_child_s*old = sdf_children;
+	    size_t old_capacity = sdf_child_capacity;
+	    sdf_child_capacity = old_capacity ? 2 * old_capacity : 1024;
+	    sdf_children = calloc(sdf_child_capacity, sizeof *sdf_children);
+	    for (size_t idx = 0; idx < old_capacity; idx += 1)
+		  if (old[idx].parent)
+			*sdf_find_child(old[idx].parent, old[idx].name) = old[idx];
+	    free(old);
+      }
+      struct sdf_child_s*cur = sdf_find_child(parent, name);
+	/* The first scope of a name wins, as in a search. */
+      if (cur->parent) {
+	    free(name);
+	    return;
+      }
+      cur->parent = parent;
+      cur->name = name;
+      cur->child = child;
+      sdf_child_count += 1;
+}
+
+static void sdf_children_clear(void)
+{
+      for (size_t idx = 0; idx < sdf_child_capacity; idx += 1)
+	    free(sdf_children[idx].name);
+      free(sdf_children);
+      sdf_children = 0;
+      sdf_child_count = sdf_child_capacity = 0;
+}
+
 static vpiHandle find_scope(vpiHandle scope, const char*name, int type)
 {
-      vpiHandle idx = vpi_iterate(type, scope);
-	/* If this scope has no children of this type, it cannot contain
-	 * the requested name. */
-      if (idx == 0) return 0;
-
-      vpiHandle cur;
-      while ( (cur = vpi_scan(idx)) ) {
-
-	    if ( strcmp(name, vpi_get_str(vpiName,cur)) == 0) {
-		  vpi_free_object(idx);
-		  return cur;
-	    }
+      if (!sdf_child_capacity || !sdf_find_child(scope, 0)->parent) {
+	    vpiHandle iter = vpi_iterate(vpiInternalScope, scope), cur;
+	    while (iter && (cur = vpi_scan(iter)))
+		  sdf_add_child(scope, strdup(vpi_get_str(vpiName, cur)), cur);
+	    sdf_add_child(scope, 0, 0);
       }
 
-      return 0;
+      vpiHandle child = sdf_find_child(scope, name)->child;
+      if (child && type != vpiInternalScope && vpi_get(vpiType, child) != type)
+	    return 0;
+      return child;
 }
 
 void sdf_warn_file_line(const int sdf_lineno)
@@ -299,6 +442,7 @@ void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf
             instance_kind = SDF_WILDCARD_INSTANCE;
             collect_wildcard_cells(sdf_scope, celltype);
             sdf_cur_cell_type_matches = wildcard_count != 0;
+            sdf_total.cells += wildcard_count;
             if (!wildcard_count && sdf_flag_warning)
                   vpi_printf("SDF WARNING: %s:%d: No instance of %s in %s.\n",
                              sdf_fname, sdf_lineno, celltype, vpi_get_str(vpiFullName, sdf_scope));
@@ -307,7 +451,8 @@ void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf
 
       instance_kind = SDF_SINGLE_INSTANCE;
 	/* First follow the hierarchical parts of the cellinst name to
-	   get to the cell that I'm looking for. */
+	   get to the cell that I'm looking for. The path can lead through
+	   generate blocks. */
       vpiHandle scope = sdf_scope;
       char*buffer = strdup(cellinst);
       char*cursor = cellinst[0] ? buffer : 0;
@@ -315,6 +460,8 @@ void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf
       while (cursor) {
 	    src = next_component(&cursor);
 	    vpiHandle tmp_scope = find_scope(scope, src, vpiModule);
+	    if (tmp_scope == 0 && cursor)
+		  tmp_scope = find_scope(scope, src, vpiGenScope);
 	    if (tmp_scope == 0) {
 		  vpi_printf("SDF ERROR: %s:%d: Cannot find %s in scope %s.\n",
 		             sdf_fname, sdf_lineno, src, vpi_get_str(vpiFullName, scope));
@@ -332,6 +479,7 @@ void sdf_select_instance(const char*celltype, const char*cellinst, const int sdf
 	    free(buffer);
 	    return;
       }
+      sdf_total.cells += 1;
 
 	/* The scope that matches should be a module. */
       if (vpi_get(vpiType,sdf_cur_cell) != vpiModule) {
@@ -400,47 +548,6 @@ static vpiHandle get_port_handle(char* port_name, const int sdf_lineno)
       return port_handle;
 }
 
-
-/* Expand the increment, not the sum with the existing delays. In particular,
- * min(old_a + inc_a, old_b + inc_b) is not old_x + min(inc_a, inc_b).
- * A derived increment needs both operands; a null operand supplies no data,
- * so leave that transition unchanged rather than treating null as zero.
- */
-static void expand_interconnect_increment(const struct sdf_delval_list_s*in,
-                                         struct sdf_delval_list_s*out)
-{
-      static const unsigned map1[6] = {0, 0, 0, 0, 0, 0};
-      static const unsigned map2[6] = {0, 1, 0, 0, 1, 1};
-      static const unsigned map3[6] = {0, 1, 2, 0, 2, 1};
-      static const unsigned map6[6] = {0, 1, 2, 3, 4, 5};
-      /* 0X, X1, 1X, X0, XZ, ZX from the six non-X transitions. */
-      static const unsigned left[6] = {0, 0, 1, 1, 2, 3};
-      static const unsigned right[6] = {2, 3, 4, 5, 4, 5};
-      static const bool use_max[6] = {false, true, false, true, true, false};
-      const unsigned*map = 0;
-
-      switch (in->count) {
-          case 1: map = map1; break;
-          case 2: map = map2; break;
-          case 3: map = map3; break;
-          case 6: map = map6; break;
-          case 12: *out = *in; return;
-          default: assert(0); return;
-      }
-      out->count = 12;
-      for (unsigned idx = 0; idx < 6; idx += 1)
-            out->val[idx] = in->val[map[idx]];
-      for (unsigned idx = 0; idx < 6; idx += 1) {
-            struct sdf_delay_s a = out->val[left[idx]];
-            struct sdf_delay_s b = out->val[right[idx]];
-            struct sdf_delay_s*value = &out->val[6 + idx];
-            value->defined = a.defined && b.defined;
-            value->value = 0.0;
-            if (value->defined)
-                  value->value = use_max[idx] ? fmax(a.value, b.value)
-                                             : fmin(a.value, b.value);
-      }
-}
 
 static vpiHandle selected_interconnect_bit(vpiHandle port, struct interconnect_port_s endpoint,
                                            const int sdf_lineno)
@@ -571,6 +678,25 @@ static bool sdf_get_port_delay(vpiHandle port, double port_delay[12])
       return found;
 }
 
+/* Move the delay of a load port to the one path that ends there. */
+static void sdf_move_port_delay(vpiHandle port, vpiHandle path,
+                                const double port_delay[12])
+{
+      s_vpi_time values[12] = {{0}};
+      s_vpi_delay delays = {0};
+      delays.da = values;
+      delays.no_of_delays = 12;
+      delays.time_type = vpiScaledRealTime;
+      vpi_get_delays(path, &delays);
+      for (int idx = 0; idx < 12; idx += 1) {
+            values[idx].type = vpiScaledRealTime;
+            values[idx].real += port_delay[idx];
+      }
+      vpi_put_delays(path, &delays);
+      for (int idx = 0; idx < 12; idx += 1) values[idx].real = 0.0;
+      vpi_put_delays(port, &delays);
+}
+
 static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struct interconnect_port_s port2,
                              const struct sdf_delval_list_s*delval_list,
                              bool increment,
@@ -580,7 +706,7 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
       bool any_defined = true;
       if (increment) {
             any_defined = false;
-            expand_interconnect_increment(delval_list, &expanded);
+            expand_transitions(delval_list, &expanded);
             for (int idx = 0; idx < expanded.count; idx += 1)
                   any_defined = any_defined || expanded.val[idx].defined;
             delval_list = &expanded;
@@ -603,7 +729,7 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
       bool has_port_delay = !increment && !port2.has_index
                          && sdf_get_port_delay(port2_handle, port_delay);
       if (has_port_delay) {
-            expand_interconnect_increment(delval_list, &expanded);
+            expand_transitions(delval_list, &expanded);
             delval_list = &expanded;
       }
 
@@ -622,6 +748,14 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
       }
       if (sdf_flag_inform)
             vpi_printf("SDF INFO: %s:%d: Created a vpiInterModPath\n", sdf_fname, sdf_lineno);
+
+      /* If this source is the only one of the port, the path can take over the
+       * delay of the port. A value below the PORT delay then replaces it, and
+       * the delay stays one inertial delay instead of two in series. */
+      if (has_port_delay && vpi_get(_vpiInterModPathOnlyDriver, path) == 1) {
+            sdf_move_port_delay(port2_handle, path, port_delay);
+            has_port_delay = false;
+      }
 
       vpiHandle scope = vpi_handle(vpiScope, path);
       s_vpi_time values[12] = {{0}};
@@ -650,8 +784,10 @@ static void sdf_interconnect_delays_cell(struct interconnect_port_s port1, struc
             }
       }
       if (sdf_fill_interconnect(scope, values, delval_list, increment,
-                                has_port_delay ? port_delay : NULL, sdf_lineno))
+                                has_port_delay ? port_delay : NULL, sdf_lineno)) {
             vpi_put_delays(path, &delays);
+            sdf_total.wires += 1;
+      }
 }
 
 void sdf_interconnect_delays(struct interconnect_port_s port1, struct interconnect_port_s port2,
@@ -665,85 +801,178 @@ void sdf_interconnect_delays(struct interconnect_port_s port1, struct interconne
             sdf_interconnect_delays_cell(port1, port2, delval_list, increment, sdf_lineno);
 }
 
+/* PATHPULSEPERCENT limits that wait for the final delays. A percentage is of
+ * the delays that the path ends up with, and SDF files normally list it ahead
+ * of the IOPATH entries of the same cell, so the percentages are applied once
+ * the whole file has been read. Limits that a later entry gives for the same
+ * path take precedence, as entries apply in file order. This is an open hash
+ * table by path. A limit of NaN is not a percentage (any more). */
+struct sdf_percent_s {
+      vpiHandle path;
+      vpiHandle cell;
+      double limit[2][12];
+};
+static struct sdf_percent_s*sdf_percents;
+static size_t sdf_percent_count, sdf_percent_capacity;
+
+static struct sdf_percent_s* sdf_find_percent(vpiHandle path)
+{
+      if (sdf_percent_capacity == 0) return 0;
+      size_t idx = ((size_t)path >> 4) * (size_t)2654435761U;
+      for (idx %= sdf_percent_capacity; sdf_percents[idx].path;
+           idx = (idx + 1) % sdf_percent_capacity)
+	    if (sdf_percents[idx].path == path) break;
+      return sdf_percents + idx;
+}
+
+static struct sdf_percent_s* sdf_make_percent(vpiHandle path, vpiHandle cell)
+{
+      if (2 * sdf_percent_count >= sdf_percent_capacity) {
+	    struct sdf_percent_s*old = sdf_percents;
+	    size_t old_capacity = sdf_percent_capacity;
+	    sdf_percent_capacity = old_capacity ? 2 * old_capacity : 64;
+	    sdf_percents = calloc(sdf_percent_capacity, sizeof *sdf_percents);
+	    for (size_t idx = 0; idx < old_capacity; idx += 1)
+		  if (old[idx].path) *sdf_find_percent(old[idx].path) = old[idx];
+	    free(old);
+      }
+      struct sdf_percent_s*cur = sdf_find_percent(path);
+      if (!cur->path) {
+	    cur->path = path;
+	    cur->cell = cell;
+	    for (int idx = 0; idx < 12; idx += 1)
+		  cur->limit[0][idx] = cur->limit[1][idx] = NAN;
+	    sdf_percent_count += 1;
+      }
+      return cur;
+}
+
+/* The simulator applies pulse limits to paths with a scalar destination, or
+ * to one bit of a vector. Report this once per entry. */
+static void sdf_check_limits_apply(vpiHandle path, const int sdf_lineno)
+{
+      static int last_lineno;
+      static unsigned last_count;
+      vpiHandle out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
+      if (!out || vpi_get(vpiSize, out) <= 1) return;
+      if (last_lineno == sdf_lineno && last_count == sdf_unsupported_count) return;
+      sdf_unsupported("a pulse limit on a path to a whole vector", sdf_lineno);
+      last_lineno = sdf_lineno;
+      last_count = sdf_unsupported_count;
+}
+
 /* Write one delay list to one module path of the current cell, as IOPATH and
  * DEVICE do. The list replaces the delays, or adds to them inside an
  * INCREMENT block. An empty value () keeps what the path has. Return false,
  * with the path unchanged, when a value does not fit the simulation time.
  *
- * Without pulse limits the values are written as simulation ticks, so an
- * omitted one is kept exactly. A value written as (delay r-limit e-limit)
- * also sets the pulse limits of its transitions. Limits that the entry does
- * not give are passed as NaN, which keeps them: explicit limits stay as they
- * are, and default limits go on following the delay. Only the scaled real
- * format can say that. */
+ * A value written as (delay r-limit e-limit) also sets the pulse limits of
+ * its transitions, and an empty limit keeps them. A replacing delay without
+ * limits replaces those of an earlier entry too: they return to the default,
+ * which is the delay itself (IEEE 1364-2005 16.5). Percentages that wait for
+ * the final delays stay, since they were never of the earlier delay.
+ *
+ * The transitions to and from X follow from the other six unless the list
+ * has twelve values. When a replacing list leaves out some of those six, the
+ * values that the path has for them count. */
 static bool sdf_put_path_delays(vpiHandle path,
-                                const struct sdf_delval_list_s*list)
+                                const struct sdf_delval_list_s*list,
+                                const int sdf_lineno)
 {
       const bool increment = sdf_increment;
       const double scale = sdf_delay_scale(sdf_cur_cell);
       const double tick = pow(10.0, vpi_get(vpiTimePrecision, 0)
                                     - vpi_get(vpiTimeUnit, sdf_cur_cell));
-      struct sdf_delval_list_s val, rej, err;
-      bool has_value = false, has_limit = false;
+	/* The delays, the reject limits and the error limits. A limit of
+	   infinity stands for the default. */
+      struct sdf_delval_list_s part[3], tmp;
+      bool has_value = false, has_limit = false, needs_old = increment;
       s_vpi_delay delays;
       struct t_vpi_time da[36];
 
-      val = *list;
-      rej.count = err.count = list->count;
-      for (int idx = 0; idx < list->count; idx += 1) {
-	    rej.val[idx] = list->reject[idx];
-	    err.val[idx] = list->error[idx];
-	    has_value = has_value || list->val[idx].defined;
-	    has_limit = has_limit || list->reject[idx].defined
-	                          || list->error[idx].defined;
+      for (int which = 0; which < 3; which += 1) {
+	    tmp.count = list->count;
+	    for (int idx = 0; idx < list->count; idx += 1) {
+		  tmp.val[idx] = which == 0 ? list->val[idx]
+		               : which == 1 ? list->reject[idx] : list->error[idx];
+		  if (tmp.val[idx].defined) {
+			if (which == 0) has_value = true;
+			else has_limit = true;
+		  } else if (which > 0 && !increment && !list->limits[idx]
+		             && list->val[idx].defined) {
+			tmp.val[idx].defined = 1;
+			tmp.val[idx].value = INFINITY;
+		  }
+	    }
+	    expand_transitions(&tmp, &part[which]);
       }
       if (!has_value && !has_limit) return true;
+      if (has_limit) sdf_check_limits_apply(path, sdf_lineno);
+      for (int idx = 0; idx < 12; idx += 1)
+	    if (!part[0].val[idx].defined) needs_old = true;
+      const bool derive = !increment && list->count <= 6 && needs_old;
 
-	/* An increment is added to each of the twelve transition delays. */
-      if (increment) {
-	    struct sdf_delval_list_s tmp;
-	    expand_interconnect_increment(list, &tmp);
-	    val = tmp;
-	    expand_interconnect_increment(&rej, &tmp);
-	    rej = tmp;
-	    expand_interconnect_increment(&err, &tmp);
-	    err = tmp;
-      }
-
-      const int step = has_limit ? 3 : 1;
       memset(da, 0, sizeof da);
       delays.da = da;
-      delays.no_of_delays = val.count;
-      delays.time_type = has_limit ? vpiScaledRealTime : vpiSimTime;
+      delays.no_of_delays = 12;
+      delays.time_type = vpiSimTime;
       delays.mtm_flag = 0;
       delays.append_flag = 0;
-      delays.pulsere_flag = has_limit;
-      vpi_get_delays(path, &delays);
+      delays.pulsere_flag = 1;
+      if (needs_old) vpi_get_delays(path, &delays);
 
-      for (int idx = 0; idx < val.count; idx += 1) {
-	    struct t_vpi_time*cur = da + step*idx;
-	    const struct sdf_delay_s*part[3] = {&val.val[idx], &rej.val[idx],
-	                                        &err.val[idx]};
-	    for (int which = 0; which < step; which += 1) {
-		  cur[which].type = delays.time_type;
-		  if (!part[which]->defined) {
-			if (which > 0) cur[which].real = NAN;
+      struct sdf_percent_s*percent = sdf_find_percent(path);
+      if (percent && !percent->path) percent = 0;
+      for (int idx = 0; idx < 12; idx += 1) {
+	    for (int which = 0; which < 3; which += 1) {
+		  struct t_vpi_time*cur = da + 3*idx + which;
+		  const struct sdf_delay_s*val = &part[which].val[idx];
+		  cur->type = vpiSimTime;
+		  if (!val->defined) {
+			  /* Suppressing a limit keeps it, also as a default
+			     that follows the delay. */
+			if (which > 0) cur->type = vpiSuppressTime;
 			continue;
 		  }
-		  double value = part[which]->value * scale;
-		  if (increment && has_limit) value += cur[which].real;
-		  else if (increment) value += tick * (4294967296.0 * cur[which].high
-		                                       + cur[which].low);
-		  if (!sdf_effective_delay_ticks(value, sdf_cur_cell,
-		                                 has_limit ? NULL : &cur[which]))
+		  if (isinf(val->value)) {
+			  /* A limit above the delay acts as the delay. */
+			cur->high = cur->low = 0xffffffff;
+			continue;
+		  }
+		  double value = val->value * scale;
+		  if (increment) value += tick * (4294967296.0 * cur->high + cur->low);
+		  if (!sdf_effective_delay_ticks(value, sdf_cur_cell, cur))
 			return false;
-		  if (has_limit) cur[which].real = value;
+	    }
+      }
+      if (percent && has_limit)
+	    for (int which = 0; which < 2; which += 1)
+		  for (int idx = 0; idx < 12; idx += 1)
+			if (part[1+which].val[idx].defined &&
+			    !isinf(part[1+which].val[idx].value))
+			      percent->limit[which][idx] = NAN;
+
+      for (int idx = 0; idx < 6 && derive; idx += 1) {
+	    const unsigned left = x_left[idx], right = x_right[idx];
+	    for (int which = 0; which < 3; which += 1) {
+		  const struct sdf_delval_list_s*from = &part[which];
+		    /* Nothing new, or done above from two new values. */
+		  if (from->val[left].defined == from->val[right].defined) continue;
+		  const struct t_vpi_time*a = da + 3*left + which;
+		  const struct t_vpi_time*b = da + 3*right + which;
+		  struct t_vpi_time*cur = da + 3*(6+idx) + which;
+		  const struct sdf_delay_s*given = from->val[left].defined
+		                 ? &from->val[left] : &from->val[right];
+		  const bool less = a->high < b->high
+		                 || (a->high == b->high && a->low < b->low);
+		  if (isinf(given->value)) cur->high = cur->low = 0xffffffff;
+		  else *cur = less == x_use_max[idx] ? *b : *a;
+		  cur->type = vpiSimTime;
 	    }
       }
 
-      /* A short replacement can regenerate X/Z delays even when
-	 its rise/fall values are unchanged. */
       vpi_put_delays(path, &delays);
+      sdf_total.paths += 1;
       return true;
 }
 
@@ -766,7 +995,7 @@ static void sdf_device_delays_cell(const struct sdf_path_port*port,
       if (iter) while ( (path = vpi_scan(iter)) ) {
 	    vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
 	    if (port && !path_terminal_matches(*port, path_out)) continue;
-	    if (!sdf_put_path_delays(path, delval_list))
+	    if (!sdf_put_path_delays(path, delval_list, sdf_lineno))
 		  vpi_printf("SDF WARNING: %s:%d: DEVICE %s%s%sin %s is outside "
 		             "the simulation time range; delays unchanged.\n",
 		             sdf_fname, sdf_lineno, port ? port->name : "",
@@ -827,7 +1056,7 @@ static void sdf_port_delays_cell(struct interconnect_port_s port,
       }
 
       if (increment) {
-	    expand_interconnect_increment(delval_list, &expanded);
+	    expand_transitions(delval_list, &expanded);
 	    delval_list = &expanded;
       }
       for (int idx = 0; idx < delval_list->count; idx += 1)
@@ -851,6 +1080,7 @@ static void sdf_port_delays_cell(struct interconnect_port_s port,
 	    delay_vals[idx].real = val;
       }
       vpi_put_delays(handle, &delays);
+      sdf_total.wires += 1;
       if (sdf_flag_inform)
 	    vpi_printf("SDF INFO: %s:%d: PORT %s annotated\n",
 	               sdf_fname, sdf_lineno, port.name);
@@ -880,41 +1110,36 @@ void sdf_port_delays(struct interconnect_port_s port,
 
 /* PATHPULSE gives the pulse limits of a module path in time units and
  * PATHPULSEPERCENT as a percentage of each transition delay. Neither
- * changes a delay. The limits stay until another entry replaces them.
- *
- * A percentage is of the delays the path ends up with, and an SDF file
- * normally lists it ahead of the IOPATH entries of the same cell, so the
- * percentages are applied once the whole file has been read. */
-struct sdf_pathpulse_s {
-      struct sdf_pathpulse_s*next;
-      vpiHandle cell;
-      struct sdf_path_s ends;
-      struct sdf_delay_s reject;
-      struct sdf_delay_s error;
-      int lineno;
-};
-static struct sdf_pathpulse_s*pathpulse_percent_head, **pathpulse_percent_tail;
-
-static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
-                               struct sdf_path_s ends,
-                               struct sdf_delay_s reject,
-                               struct sdf_delay_s error, const int sdf_lineno)
+ * changes a delay. */
+static void sdf_pathpulse_cell(bool percent, const struct sdf_path_s*ends,
+                               const struct sdf_delay_s limit[2],
+                               const int sdf_lineno)
 {
       vpiHandle iter, path;
       int match_count = 0;
-      const double scale = percent ? 0.01 : sdf_delay_scale(cell);
+      const double scale = sdf_delay_scale(sdf_cur_cell);
 
-      iter = vpi_iterate(vpiModPath, cell);
+      iter = vpi_iterate(vpiModPath, sdf_cur_cell);
       if (iter) while ( (path = vpi_scan(iter)) ) {
 	    s_vpi_delay delays;
 	    struct t_vpi_time da[36];
 
-	    if (ends.src.name) {
+	    if (ends->src.name) {
 		  vpiHandle path_in = vpi_handle(vpiExpr, vpi_handle(vpiModPathIn, path));
 		  vpiHandle path_out = vpi_handle(vpiExpr, vpi_handle(vpiModPathOut, path));
-		  if (!path_terminal_matches(ends.src, path_in)) continue;
-		  if (!path_terminal_matches(ends.dst, path_out)) continue;
+		  if (!path_terminal_matches(ends->src, path_in)) continue;
+		  if (!path_terminal_matches(ends->dst, path_out)) continue;
 	    }
+	    match_count += 1;
+	    sdf_check_limits_apply(path, sdf_lineno);
+
+	    struct sdf_percent_s*later = percent ? sdf_make_percent(path, sdf_cur_cell)
+	                                         : sdf_find_percent(path);
+	    if (later && later->path)
+		  for (int which = 0; which < 2; which += 1)
+			for (int idx = 0; idx < 12 && limit[which].defined; idx += 1)
+			      later->limit[which][idx] = percent ? limit[which].value : NAN;
+	    if (percent) continue;
 
 	    memset(da, 0, sizeof da);
 	    delays.da = da;
@@ -924,28 +1149,26 @@ static void sdf_pathpulse_cell(vpiHandle cell, bool percent,
 	    delays.append_flag = 0;
 	    delays.pulsere_flag = 1;
 	    vpi_get_delays(path, &delays);
-	    for (int idx = 0; idx < 12; idx += 1) {
-		  const double base = percent ? da[3*idx].real : 1.0;
-		  da[3*idx+1].real = reject.defined ? reject.value * scale * base : NAN;
-		  da[3*idx+2].real = error.defined ? error.value * scale * base : NAN;
-	    }
+	    for (int idx = 0; idx < 12; idx += 1)
+		  for (int which = 0; which < 2; which += 1)
+			da[3*idx+1+which].real = limit[which].defined
+			                       ? limit[which].value * scale : NAN;
 	    vpi_put_delays(path, &delays);
-	    match_count += 1;
       }
 
       if (match_count == 0) {
 	    const char*kind = percent ? "PATHPULSEPERCENT" : "PATHPULSE";
-	    if (ends.src.name) {
+	    if (ends->src.name) {
 		  char src_suffix[32], dst_suffix[32];
 		  vpi_printf("SDF ERROR: %s:%d: Unable to match %s %s%s -> %s%s in %s\n",
 		             sdf_fname, sdf_lineno, kind,
-		             ends.src.name, path_index_suffix(ends.src, src_suffix),
-		             ends.dst.name, path_index_suffix(ends.dst, dst_suffix),
-		             vpi_get_str(vpiFullName, cell));
+		             ends->src.name, path_index_suffix(ends->src, src_suffix),
+		             ends->dst.name, path_index_suffix(ends->dst, dst_suffix),
+		             vpi_get_str(vpiFullName, sdf_cur_cell));
 	    } else {
 		  vpi_printf("SDF ERROR: %s:%d: Unable to match %s in %s\n",
 		             sdf_fname, sdf_lineno, kind,
-		             vpi_get_str(vpiFullName, cell));
+		             vpi_get_str(vpiFullName, sdf_cur_cell));
 	    }
       }
 }
@@ -964,40 +1187,35 @@ void sdf_pathpulse(bool percent, struct sdf_path_s ends,
 	    return;
       }
 
-      for (size_t idx = 0; select_record_target(idx); idx += 1) {
-	    if (sdf_cur_cell == 0) continue;
-	    if (!percent) {
-		  sdf_pathpulse_cell(sdf_cur_cell, false, ends, reject,
-		                     error, sdf_lineno);
-		  continue;
-	    }
-	    struct sdf_pathpulse_s*cur = calloc(1, sizeof *cur);
-	    cur->cell = sdf_cur_cell;
-	    cur->ends = ends;
-	    if (ends.src.name) {
-		  cur->ends.src.name = strdup(ends.src.name);
-		  cur->ends.dst.name = strdup(ends.dst.name);
-	    }
-	    cur->reject = reject;
-	    cur->error = error;
-	    cur->lineno = sdf_lineno;
-	    if (!pathpulse_percent_head) pathpulse_percent_tail = &pathpulse_percent_head;
-	    *pathpulse_percent_tail = cur;
-	    pathpulse_percent_tail = &cur->next;
-      }
+      const struct sdf_delay_s limit[2] = {reject, error};
+      for (size_t idx = 0; select_record_target(idx); idx += 1)
+	    if (sdf_cur_cell) sdf_pathpulse_cell(percent, &ends, limit, sdf_lineno);
 }
 
 static void sdf_apply_pathpulse_percent(void)
 {
-      while (pathpulse_percent_head) {
-	    struct sdf_pathpulse_s*cur = pathpulse_percent_head;
-	    pathpulse_percent_head = cur->next;
-	    sdf_pathpulse_cell(cur->cell, true, cur->ends, cur->reject,
-	                       cur->error, cur->lineno);
-	    free(cur->ends.src.name);
-	    free(cur->ends.dst.name);
-	    free(cur);
+      for (size_t cur = 0; cur < sdf_percent_capacity; cur += 1) {
+	    const struct sdf_percent_s*percent = sdf_percents + cur;
+	    if (!percent->path) continue;
+	    s_vpi_delay delays;
+	    struct t_vpi_time da[36];
+	    memset(da, 0, sizeof da);
+	    delays.da = da;
+	    delays.no_of_delays = 12;
+	    delays.time_type = vpiScaledRealTime;
+	    delays.mtm_flag = 0;
+	    delays.append_flag = 0;
+	    delays.pulsere_flag = 1;
+	    vpi_get_delays(percent->path, &delays);
+	    for (int idx = 0; idx < 12; idx += 1)
+		  for (int which = 0; which < 2; which += 1)
+			da[3*idx+1+which].real = 0.01 * percent->limit[which][idx]
+			                              * da[3*idx].real;
+	    vpi_put_delays(percent->path, &delays);
       }
+      free(sdf_percents);
+      sdf_percents = 0;
+      sdf_percent_count = sdf_percent_capacity = 0;
 }
 
 static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, struct sdf_path_port src, struct sdf_path_port dst,
@@ -1045,7 +1263,7 @@ static void sdf_cond_iopath_delays_cell(const char*key, bool ifnone, struct sdf_
             }
 
 	      /* Ah, this must be a match! */
-	    if (!sdf_put_path_delays(path, delval_list))
+	    if (!sdf_put_path_delays(path, delval_list, sdf_lineno))
 		  vpi_printf("SDF WARNING: %s:%d: IOPATH %s%s -> %s%s in %s is outside "
 		             "the simulation time range; delays unchanged.\n",
 		             sdf_fname, sdf_lineno,
@@ -1071,7 +1289,7 @@ void sdf_cond_iopath_delays(const char*key, bool ifnone, struct sdf_path_port sr
 {
       if (!sdf_delval_count_ok(delval_list, "IOPATH", sdf_lineno)) return;
       if (!key && !ifnone && !sdf_increment)
-            sdf_note_iopath(src, dst, sdf_lineno);
+            sdf_note_iopath(src, dst, delval_list, sdf_lineno);
       for (size_t idx = 0; select_record_target(idx); idx += 1)
             sdf_cond_iopath_delays_cell(key, ifnone, src, dst, delval_list, sdf_lineno);
 }
@@ -1093,6 +1311,9 @@ static void check_command_line_args(void)
 
 	    } else if (strcmp(vlog_info.argv[idx],"-sdf-info") == 0) {
 		  sdf_flag_inform = 1;
+
+	    } else if (strcmp(vlog_info.argv[idx],"-sdf-summary") == 0) {
+		  sdf_flag_summary = 1;
 
 	    } else if (strcmp(vlog_info.argv[idx],"-sdf-verbose") == 0) {
 		  sdf_flag_warning = 1;
@@ -1283,6 +1504,7 @@ static void sdf_single_limit_cell(int check_type, const char* check_name,
             delays.no_of_delays = 1;
             delays.time_type = vpiScaledRealTime;
             vpi_put_delays(check, &delays);
+            sdf_total.checks += 1;
             if (sdf_flag_inform)
                   vpi_printf("SDF INFO: %s:%d: %s %s limit %g\n",
                              sdf_fname, lineno, check_name, reference, value.real);
@@ -1363,6 +1585,7 @@ static void sdf_skew_limits_cell(int check_type, const char* check_name,
                   continue;
             }
             vpi_put_delays(check, &delays);
+            sdf_total.checks += 1;
             if (sdf_flag_inform)
                   vpi_printf("SDF INFO: %s:%d: %s %s %s values %g %g\n",
                              sdf_fname, lineno, check_name,
@@ -1458,7 +1681,28 @@ static bool sdf_put_two_event_limits(vpiHandle check, int target, vpiHandle scop
       }
       delays.no_of_delays = combined ? 2 : 1;
       vpi_put_delays(check, &delays);
+      sdf_total.checks += 1;
       return true;
+}
+
+/* One entry may set several checks of a cell, so say which one it was. */
+static void sdf_inform_two_event_check(vpiHandle check, int target, vpiHandle scope,
+                                       int combined, const char* name,
+                                       const char* from, const char* to,
+                                       double limit, int lineno)
+{
+      const char* task = target == vpiSetup ? "$setup" :
+                         target == vpiHold ? "$hold" :
+                         target == vpiSetupHold ? "$setuphold" :
+                         target == vpiRecovery ? "$recovery" :
+                         target == vpiRemoval ? "$removal" : "$recrem";
+
+      if (limit < 0.0 && target != vpiSetupHold && target != vpiRecrem) limit = 0.0;
+      vpi_printf("SDF INFO: %s:%d: %s %s -> %s ", sdf_fname, lineno, name, from, to);
+      if (combined) vpi_printf("annotated");
+      else vpi_printf("limit %g", limit);
+      vpi_printf(" (%s in %s", task, vpi_get_str(vpiFullName, scope));
+      vpi_printf(", line %d)\n", (int)vpi_get(vpiLineNo, check));
 }
 
 /* SDF lists asynchronous reference before clock/data for RECOVERY, REMOVAL
@@ -1512,14 +1756,10 @@ static void sdf_recovery_removal_values_cell(int check_type, struct sdf_tchk_por
             if (!sdf_put_two_event_limits(check, target, scope, recovery, removal,
                                           name, lineno, &reported)) continue;
             if (sdf_flag_inform) {
-                  if (check_type == vpiRecrem)
-                        vpi_printf("SDF INFO: %s:%d: RECREM %s -> %s annotated\n",
-                                   sdf_fname, lineno, reference.port.string_val, data.port.string_val);
-                  else
-                        vpi_printf("SDF INFO: %s:%d: %s %s -> %s limit %g\n",
-                                   sdf_fname, lineno, name, reference.port.string_val,
-                                   data.port.string_val,
-                                   check_type == vpiRecovery ? scaled_recovery : scaled_removal);
+                  sdf_inform_two_event_check(check, target, scope, check_type == vpiRecrem,
+                                             name, reference.port.string_val, data.port.string_val,
+                                             check_type == vpiRecovery ? scaled_recovery : scaled_removal,
+                                             lineno);
             }
       }
       if (!matches)
@@ -1606,14 +1846,10 @@ static void sdf_setup_hold_values_cell(int check_type, struct sdf_tchk_port_s da
             if (!sdf_put_two_event_limits(check, target, scope, setup, hold,
                                           name, lineno, &reported)) continue;
             if (sdf_flag_inform) {
-                  if (check_type == vpiSetupHold)
-                        vpi_printf("SDF INFO: %s:%d: SETUPHOLD %s -> %s annotated\n",
-                                   sdf_fname, lineno, data.port.string_val, reference.port.string_val);
-                  else
-                        vpi_printf("SDF INFO: %s:%d: %s %s -> %s limit %g\n",
-                                   sdf_fname, lineno, name, data.port.string_val,
-                                   reference.port.string_val,
-                                   check_type == vpiSetup ? scaled_setup : scaled_hold);
+                  sdf_inform_two_event_check(check, target, scope, check_type == vpiSetupHold,
+                                             name, data.port.string_val, reference.port.string_val,
+                                             check_type == vpiSetup ? scaled_setup : scaled_hold,
+                                             lineno);
             }
       }
       if (!matches)
@@ -1709,15 +1945,25 @@ static PLI_INT32 sys_sdf_annotate_calltf(ICARUS_VPI_CONST PLI_BYTE8*name)
 
       sdf_cur_cell = 0;
       sdf_callh = callh;
+      memset(&sdf_total, 0, sizeof sdf_total);
       sdf_unsupported_count = 0;
       sdf_repeated_iopath_count = 0;
+      sdf_missing_value_count = 0;
       sdf_process_file(sdf_fd, fname);
       sdf_cell_iopaths_clear();
       sdf_apply_pathpulse_percent();
+      sdf_children_clear();
       if (sdf_unsupported_count)
 	    vpi_printf("SDF WARNING: %s: %u unsupported %s ignored%s.\n", fname,
 	               sdf_unsupported_count,
 	               sdf_unsupported_count == 1 ? "entry was" : "entries were",
+	               sdf_flag_warning ? "" : " (list them with the vvp flag -sdf-warn)");
+      if (sdf_missing_value_count)
+	    vpi_printf("SDF WARNING: %s: %u %s no %s number and annotated nothing; "
+	               "select another one with iverilog -Tmin, -Ttyp or -Tmax%s.\n",
+	               fname, sdf_missing_value_count,
+	               sdf_missing_value_count == 1 ? "value has" : "values have",
+	               sdf_selected_value_name(),
 	               sdf_flag_warning ? "" : " (list them with the vvp flag -sdf-warn)");
       if (sdf_repeated_iopath_count)
 	    vpi_printf("SDF WARNING: %s: %u IOPATH %s the pins of an earlier entry "
@@ -1726,6 +1972,11 @@ static PLI_INT32 sys_sdf_annotate_calltf(ICARUS_VPI_CONST PLI_BYTE8*name)
 	               sdf_repeated_iopath_count == 1 ? "entry repeats" : "entries repeat",
 	               sdf_repeated_iopath_count == 1 ? "replaces" : "replace",
 	               sdf_flag_warning ? "" : " (list them with the vvp flag -sdf-warn)");
+      if (sdf_flag_summary)
+	    vpi_printf("SDF SUMMARY: %s: %lu cells, %lu path delays, %lu timing checks and "
+	               "%lu wire delays annotated in %s.\n", fname, sdf_total.cells,
+	               sdf_total.paths, sdf_total.checks, sdf_total.wires,
+	               vpi_get_str(vpiFullName, sdf_scope));
       sdf_callh = 0;
       free(wildcard_cells);
       wildcard_cells = NULL;

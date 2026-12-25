@@ -444,6 +444,8 @@ typedef struct t_vpi_delay  {
    Bare local scalar names are unescaped; expression keys start with a space.
    Returns NULL for an unconditional path or an unsupported expression. */
 #define _vpiModPathCondition 0x1000005
+/* vpi_get on vpiInterModPath: 1 if nothing but this path drives its load. */
+#define _vpiInterModPathOnlyDriver 0x1000006
 
 /* DELAY MODES */
 #define vpiNoDelay            1
